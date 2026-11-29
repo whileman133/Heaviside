@@ -390,3 +390,34 @@ def test_transistor_accessory_dropdowns_compose_and_round_trip(_app, tmp_path, k
         library.variant_tikz(kind, scene.schematic.components[0].variants)[1])
     scene.undo()
     assert set(library.variant_tikz(kind, scene.schematic.components[0].variants)[1]) == set(tokens)
+
+
+@pytest.mark.parametrize(("generic", "american", "european"), [
+    ("R", "american resistor", "european resistor"),
+    ("vR", "variable american resistor", "variable european resistor"),
+    ("pR", "american potentiometer", "european potentiometer"),
+    ("sR", "american resistive sensor", "european resistive sensor"),
+    ("ldR", "american light dependent resistor", "european light dependent resistor"),
+])
+def test_generic_and_fixed_resistor_styles_can_be_mixed(_app, generic, american, european):
+    from app.codegen.circuitikz import generate
+
+    scene = SchematicScene()
+    for x, kind in enumerate((generic, american, european)):
+        part = scene.place_component(kind, (x * 4, 0))
+        scene.set_fill_color(part.id, "yellow")
+
+    plain = generate(scene.schematic)
+    assert f"to[{generic}]" in plain
+    assert f"to[{american}]" in plain
+    assert f"to[{european}, fill=yellow]" in plain
+    assert "resistor=european" not in plain
+
+    scene.schematic.symbol_style = {"resistors": "european"}
+    styled = generate(scene.schematic)
+    assert r"\ctikzset{resistor=european}" in styled
+    assert f"to[{generic}, fill=yellow]" in styled
+    assert f"to[{american}]" in styled
+    assert f"to[{european}, fill=yellow]" in styled
+    items = [scene._comp_items[part.id] for part in scene.schematic.components]
+    assert [item._geometry_kind() for item in items] == [f"{generic}:european", american, european]

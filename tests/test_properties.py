@@ -942,3 +942,94 @@ def test_wire_connections_section_toggles_box_wiring(_app):
     assert scene._component_by_id(box.id).wire_connections is True
     scene.undo()
     assert scene._component_by_id(box.id).wire_connections is False
+
+
+def test_terminal_and_rectangle_label_placement(_app, tmp_path):
+    from app.canvas.scene import SchematicScene
+    from app.codegen.circuitikz import _translate_to_origin, generate
+    from app.components.model import LABEL_DIRECTIONS, POSITIONABLE_LABEL_KINDS
+    from app.schematic.io import load, save
+    from app.ui.properties import NodeTextSection, TextContentSection
+
+    scene = SchematicScene()
+    for i, kind in enumerate(sorted(POSITIONABLE_LABEL_KINDS)):
+        comp = scene.place_component(
+            kind, (i * 4, 0), options="Block" if kind == "rect" else "",
+            span_override=(2, 2) if kind == "rect" else None,
+        )
+        section = TextContentSection() if kind == "rect" else NodeTextSection()
+        comp = scene._component_by_id(comp.id)
+        section.bind(comp, scene)
+        _, anchor = section._placement["label_anchor"]
+        _, position = section._placement["label_position"]
+        assert anchor.currentText() == position.currentText() == "Center"
+        assert {anchor.itemText(i).lower() for i in range(anchor.count())} == LABEL_DIRECTIONS.keys()
+        anchor.setCurrentText("North West")
+        position.setCurrentText("South East")
+        assert comp.label_anchor == "north west"
+        assert comp.label_position == "south east"
+        scene.undo()
+        assert comp.label_position == "center"
+        scene.redo()
+        if kind == "rect":
+            rect = comp
+        else:
+            scene.edit_component_node_text(comp.id, "Terminal")
+
+    path = tmp_path / "placement.hv"
+    save(scene.schematic, path)
+    loaded = load(path)
+    src = generate(loaded, y_flip=True)
+    for comp in loaded.components:
+        assert comp.label_anchor == "north west"
+        assert comp.label_position == "south east"
+        if comp.kind != "rect":
+            assert f"node[anchor=north west] at (node_{comp.id[:8]}.south east) {{Terminal}}" in src
+    exported_rect = next(c for c in _translate_to_origin(loaded).components if c.id == rect.id)
+    x, y = map(int, exported_rect.position)
+    assert rf"\draw ({x},{-y}) rectangle ({x + 2},{-y - 2});" in src
+    assert rf"\node[anchor=north west] at ({x + 2},{-y - 2}) {{Block}};" in src
+    assert rf"\node[anchor=north west] at ({x + 2},{y}) {{Block}};" in generate(loaded)
+
+
+def test_seven_segment_controls_drive_export_and_canvas(_app, tmp_path):
+    from app.canvas.scene import SchematicScene
+    from app.canvas.svgsym import seven_segment_paths
+    from app.codegen.circuitikz import generate
+    from app.components.model import SEVEN_SEGMENT_VALUES
+    from app.schematic.io import load, save
+    from app.ui.properties import SevenSegmentSection
+
+    scene = SchematicScene()
+    placed = scene.place_component("bare7seg", (0, 0))
+    comp = scene._component_by_id(placed.id)
+    section = SevenSegmentSection()
+    section.bind(comp, scene)
+    assert "node[bare7seg]" in generate(scene.schematic)
+    assert not any(check.isChecked() for check in section._checks.values())
+    section._checks["seven_box"].setChecked(True)
+    section._checks["seven_val"].setChecked(True)
+    section._checks["seven_dot"].setChecked(True)
+    section._controls["seven_val"].setCurrentIndex(SEVEN_SEGMENT_VALUES.index("A"))
+    section._controls["seven_dot"].setCurrentIndex(1)
+    assert "seven segment val=A dot off box on" in generate(scene.schematic)
+
+    section._checks["seven_bits"].setChecked(True)
+    assert not section._checks["seven_val"].isChecked()
+    bits = section._controls["seven_bits"]
+    bits.setText("0011101")
+    bits.setModified(True)
+    bits.editingFinished.emit()
+    section._checks["seven_dot"].setChecked(False)
+    section._checks["seven_box"].setChecked(False)
+    assert "seven segment bits=0011101 dot none box off" in generate(scene.schematic)
+
+    key = scene._comp_items[comp.id]._geometry_kind()
+    assert key == "bare7seg:display:none:off"
+    segments = seven_segment_paths(key, "0011101")
+    assert [segments[i].stroke_color for i in range(0, 21, 3)] == [
+        "#e6e6e6", "#e6e6e6", "#f00", "#f00", "#f00", "#e6e6e6", "#f00",
+    ]
+    path = tmp_path / "display.hv"
+    save(scene.schematic, path)
+    assert "seven segment bits=0011101 dot none box off" in generate(load(path))

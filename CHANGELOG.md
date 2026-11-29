@@ -9,16 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Label placement.** Rectangles and the six circle, diamond, and square
+  terminals have independent Anchor and Position controls for their labels.
+  Both default to Center. Export keeps the label separate from its shape.
+- **Seven-segment display controls.** Toggle the box and decimal point, and
+  choose a hexadecimal value, a minus sign, or a seven-bit segment mask.
+
 - **Fill support for more circuit symbols.** The canvas and CircuiTikZ export
   now use the symbol's native fill regions, including open outlines and bodies
   with multiple fill regions. Coverage includes capacitors, empty and stroke
   diodes, controlled rectifiers, sources, meters, mechanical elements, jumpers,
   amplifiers, filters, and other block symbols. The palette also includes
   boxed amplifier, ideal plot filter, enclosed spark-gap, and jumper variants.
-- **36 additional circuit kinds.** The palette gains the following entries.
+- **41 additional circuit kinds.** The palette gains the following entries.
   - **Resistors** `european resistor`, `variable european resistor`,
     `european potentiometer`, `european resistive sensor`,
-    `european light dependent resistor`, `sgeneric`, `singeneric`.
+    `european light dependent resistor`, `american resistor`,
+    `variable american resistor`, `american potentiometer`,
+    `american resistive sensor`, `american light dependent resistor`,
+    `sgeneric`, `singeneric`.
   - **Diodes** `igct`, `empty igct`, `full igct`, `stroke igct`, `stroke TVS diode`.
   - **Generators and sources** `bgenerator`, `cgenerator`, `ngenerator`,
     `oosourceatrans`.
@@ -34,15 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Invert for path-style symbols.** The **Rotation → Invert** checkbox exports
   CircuiTikZ's `invert` key. It reverses the symbol along its path while keeping
   the two endpoints fixed. Wires attached to auxiliary pins follow those pins.
-
 - **Transistor accessories.** Twenty-nine transistor types expose the supported
   accessory combinations in Properties. Source arrow, Circle, and Gate options
   use dropdowns with a Default choice. The canvas uses native geometry for
   1,019 combinations.
-- **Persistent custom components.** User-defined components are available
-  across projects and application restarts. Opening a legacy project adopts
-  missing library definitions. Projects embed their own definitions for
-  portability.
 - **Wheel panning.** Shift + wheel pans vertically and Ctrl + wheel pans
   horizontally. The unmodified wheel continues to zoom.
 
@@ -53,12 +57,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Logic-gate inputs.** Variable-input gates expose **Number inputs**. IEEE
   gates support up to 32 inputs and offer **Inner inputs** to put the remaining
   inputs on a rack.
-- **Separate American and European resistors.** The resistor, variable
-  resistor, potentiometer, resistive sensor, and light-dependent resistor have
-  separate European palette entries with **Line color** and **Fill**. The
-  American entries (`R`, `vR`, `pR`, `sR`, and `ldR`) offer **Line color** only.
-  Older European-styled projects migrate to the European kinds on load.
-  Wires follow any auxiliary pins that move.
+- **Fixed American and European resistors.** Five resistor families have both
+  fixed styles. The generic entries (`R`, `vR`, `pR`, `sR`, and `ldR`) still
+  follow the document's resistor style. Older schematics retain their existing
+  style, kinds, and wires. European bodies offer **Fill** as well as **Line color**.
 - **Chip pin numbers stay upright by default.** DIP and QFP chips have a
   per-chip **Straight numbers** checkbox in Properties. Clear it to rotate the
   pin numbers with the chip. The center label counter-rotates independently.

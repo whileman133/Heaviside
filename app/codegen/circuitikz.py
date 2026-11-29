@@ -81,12 +81,15 @@ from typing import NamedTuple
 
 from app.components import library as _library
 from app.components.model import (
+    LABEL_DIRECTIONS,
+    POSITIONABLE_LABEL_KINDS,
     ArcComponent,
     BipoleComponent,
     CircleComponent,
     DrawingComponent,
     RectComponent,
     TextNodeComponent,
+    seven_segment_display,
 )
 from app.components.registry import REGISTRY
 from app.components.shapes import symbol_style
@@ -910,6 +913,9 @@ def _multi_terminal_line(
     # the registry *kind* ("and") for parametric components; the option/anchor
     # tables below are still keyed by kind.
     kind_arg = defn.tikz_keyword
+    if display := seven_segment_display(comp):
+        mode, value, dot, box = display
+        kind_arg = f"seven segment {mode}={value} dot {dot} box {box}"
     _, _variant_opts = _library.variant_tikz(comp.kind, comp.variants)
     for _opt in _variant_opts:
         kind_arg = f"{kind_arg}, {_opt}"
@@ -1098,7 +1104,13 @@ def _separate_node_label(comp: Component) -> bool:
 
 def _node_label(comp: Component, node_id: str, text: str) -> str:
     """Place upright text at the transformed symbol's text anchor."""
-    options = "anchor=center"
+    anchor = "center"
+    position = "text"
+    if comp.kind in POSITIONABLE_LABEL_KINDS:
+        anchor = comp.label_anchor
+        if comp.label_position != "center":
+            position = comp.label_position
+    options = f"anchor={anchor}"
     colours = {}
     for option in split_top_level(_label_args(comp)):
         key, equals, value = option.partition("=")
@@ -1108,7 +1120,7 @@ def _node_label(comp: Component, node_id: str, text: str) -> str:
     text_color = colours.get("text") or line_color or colours.get("color")
     if text_color:
         options += f", text={text_color}"
-    return f"node[{options}] at ({node_id}.text) {{{text}}}"
+    return f"node[{options}] at ({node_id}.{position}) {{{text}}}"
 
 
 def _node_command(comp: Component, y_fn=lambda y: y, style: list[str] = (),
@@ -1585,8 +1597,8 @@ def _centered_text_line(comp: Component, y_fn=lambda y: y) -> str | None:
 
     Shared by ``rect`` and ``circle``.  Returns ``None`` when the box has no text
     (``comp.options`` empty) so it emits only its outline (and a text-free rect
-    stays byte-identical to the pre-text-feature output).  The node is centred on
-    the bounding box (rects/circles are not rotated).
+    stays byte-identical to the pre-text-feature output). Rectangles can place
+    the separate label at any of the bounding box anchors.
     """
     text = comp.options
     if not text:
@@ -1596,9 +1608,15 @@ def _centered_text_line(comp: Component, y_fn=lambda y: y) -> str | None:
     x1, y1 = comp.position
     so = comp.span_override if comp.span_override is not None else defn.default_span
     dx, dy = so
-    cx, cy = x1 + dx / 2.0, y1 + dy / 2.0
+    fx, fy = LABEL_DIRECTIONS[comp.label_position] if comp.kind == "rect" else (0.5, 0.5)
+    cx = min(x1, x1 + dx) + abs(dx) * fx
+    first_y, last_y = y_fn(y1), y_fn(y1 + dy)
+    cy = max(first_y, last_y) - abs(last_y - first_y) * fy
     opts = _font_opts_bracket(comp)
-    return rf"\node{opts} at ({_fmt(cx)},{_fmt(y_fn(cy))}) {{{text}}};"
+    if comp.kind == "rect" and comp.label_anchor != "center":
+        font = f", {opts[1:-1]}" if opts else ""
+        opts = f"[anchor={comp.label_anchor}{font}]"
+    return rf"\node{opts} at ({_fmt(cx)},{_fmt(cy)}) {{{text}}};"
 
 
 def _circle_line(comp: Component, y_fn=lambda y: y) -> str:

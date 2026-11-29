@@ -37,7 +37,7 @@ import uuid
 from abc import ABC, abstractmethod
 from typing import TypeVar
 
-from app.components.model import ArcComponent, FontedComponent, TextNodeComponent
+from app.components.model import FontedComponent, TextNodeComponent
 from app.schematic.model import (
     Component,
     Schematic,
@@ -1373,12 +1373,12 @@ class EditCommand(Command):
         comp.options = self._old_options or ""
 
 
-class EditArcCommand(Command):
-    """Change one arc setting without overwriting the other settings."""
+class EditComponentSettingCommand(Command):
+    """Change one component setting without overwriting the other settings."""
 
-    label = "Edit arc"
+    label = "Edit component setting"
 
-    def __init__(self, component: ArcComponent, field: str, value: float | str) -> None:
+    def __init__(self, component: Component, field: str, value: float | str) -> None:
         self._component_id = component.id
         self._field = field
         self._old_value = getattr(component, field)
@@ -1588,7 +1588,7 @@ class InvertCommand(Command):
 
 
 class SetAccessoriesCommand(Command):
-    """Change transistor accessories together and follow any relocated terminals."""
+    """Change symbol accessories together and follow any relocated terminals."""
 
     label = "Set Accessories"
 

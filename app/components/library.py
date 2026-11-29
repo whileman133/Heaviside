@@ -27,7 +27,7 @@ import math
 from functools import lru_cache
 from pathlib import Path
 
-from app.components.model import Component, ComponentDef, PinDef, SymbolComponent
+from app.components.model import Component, ComponentDef, PinDef, SymbolComponent, seven_segment_display
 from app.resources import component_data_path, resource_path
 
 # Kinds NOT in the library (no CircuiTikZ-command symbol) — keep hand-coded defs.
@@ -235,6 +235,7 @@ def is_parametric(kind: str) -> bool:
 # geometry. A style-sensitive component is tagged ``style_axis`` by the generator and
 # has extra geometry under ``geometry_key(kind):<value>`` for each non-default value.
 STYLE_AXES: dict[str, dict[str, list[str]]] = {
+    "resistors": {"american": [], "european": ["resistor=european"]},
     "inductors": {"american": [], "cute": ["inductor=cute"],
                   "european": ["inductor=european"]},
 }
@@ -314,6 +315,14 @@ def supports_invert(comp: "Component") -> bool:
     return load_library().get(kind, {}).get("emission") == "path"
 
 
+def seven_segment_record(comp: Component) -> dict:
+    display = seven_segment_display(comp)
+    if display is None:
+        return {}
+    _, _, dot, box = display
+    return load_library()["bare7seg"].get("seven_segment_positions", {}).get(f"{dot}:{box}", {})
+
+
 def resolved_pins(comp: "Component") -> list[PinDef]:
     """The pins for this instance — for a parametric kind computed from the
     parameter(s), else the kind's static registry pins.
@@ -321,7 +330,7 @@ def resolved_pins(comp: "Component") -> list[PinDef]:
     Multi-parameter kinds (mux/demux) carry their measured pins per value-combo in
     ``n_data[...]["pins"]``; single-parameter logic gates compute theirs from the
     input template (:func:`param_pins`)."""
-    accessory_pins = accessory_record(comp).get("pins")
+    accessory_pins = (seven_segment_record(comp) or accessory_record(comp)).get("pins")
     if accessory_pins:
         return [PinDef(p["name"], tuple(p["offset"])) for p in accessory_pins]
     specs = param_specs(comp.kind)

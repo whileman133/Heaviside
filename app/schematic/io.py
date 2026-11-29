@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from app.components.model import (
+    LABEL_DIRECTIONS,
     ARC_FIELDS,
     ArcComponent,
     CircleComponent,
@@ -114,8 +115,7 @@ from app.schematic.validate import validate
 #: StyledComponent fields, previously blocks only; each omitted when empty). A 0.12 build
 #: would silently strip them on save, so the bump refuses the newer file; 0.1–0.12 files
 #: load unchanged (absent fields default to empty).
-#: 0.14 records path inversion, arc settings, and the new component options.
-#: Legacy European resistor styles are migrated to explicit component kinds.
+#: 0.14 records path inversion, arc settings, label placement, and component options.
 _FORMAT_VERSION: str = "0.14"
 
 # File-format versions this loader accepts. Extend when new versions are defined.
@@ -295,7 +295,7 @@ def _schematic_to_dict(s: Schematic) -> dict[str, Any]:
             "mark_junctions": s.mark_junctions,
             "diode_scale": s.diode_scale,
             "custom_components": {
-                name: custom_spec_to_dict(spec)
+                name: _custom_spec_to_dict(spec)
                 for name, spec in s.custom_components.items()
             },
         },
@@ -305,7 +305,7 @@ def _schematic_to_dict(s: Schematic) -> dict[str, Any]:
     }
 
 
-def custom_spec_to_dict(spec: CustomComponentSpec) -> dict[str, Any]:
+def _custom_spec_to_dict(spec: CustomComponentSpec) -> dict[str, Any]:
     """Serialize one custom-component spec (app.components.custom). The captured
     geometry is stored verbatim so the component re-renders without LaTeX."""
     return {
@@ -341,6 +341,9 @@ def _component_to_dict(c: Component) -> dict[str, Any]:
         d["mirror_v"] = True
     if c.invert:
         d["invert"] = True
+    for field in ("label_anchor", "label_position"):
+        if getattr(c, field) != "center":
+            d[field] = getattr(c, field)
     # Node-style {…} slot text; omitted when empty (the common case).
     if c.node_text:
         d["node_text"] = c.node_text
@@ -538,11 +541,11 @@ def _dict_to_schematic(data: dict) -> Schematic:
     custom_components: dict[str, CustomComponentSpec] = {}
     if isinstance(raw_custom, dict):
         for key, value in raw_custom.items():
-            spec = custom_spec_from_dict(value)
+            spec = _dict_to_custom_spec(value)
             if spec is not None:
                 custom_components[str(key)] = spec
 
-    schematic = Schematic(
+    return Schematic(
         version=version,
         name=name,
         components=components,
@@ -561,46 +564,8 @@ def _dict_to_schematic(data: dict) -> Schematic:
         custom_components=custom_components,
     )
 
-    if version != _FORMAT_VERSION:
-        _migrate_legacy_resistor_style(schematic)
-    return schematic
 
-
-_LEGACY_EUROPEAN_RESISTORS = {
-    "R": "european resistor",
-    "vR": "variable european resistor",
-    "pR": "european potentiometer",
-    "sR": "european resistive sensor",
-    "ldR": "european light dependent resistor",
-}
-
-
-def _migrate_legacy_resistor_style(schematic: Schematic) -> None:
-    """Replace document-wide European styling with portable component kinds."""
-    if schematic.symbol_style.pop("resistors", None) != "european":
-        return
-
-    from app.canvas.commands import _follow_pins
-    from app.components.library import resolved_pins
-    from app.schematic.model import component_pin_positions, point_key
-
-    moved = {}
-    for comp in schematic.components:
-        kind = _LEGACY_EUROPEAN_RESISTORS.get(comp.kind)
-        if kind is None:
-            continue
-        old = list(zip(resolved_pins(comp), component_pin_positions(comp)))
-        comp.kind = kind
-        new = dict(zip((p.name for p in resolved_pins(comp)), component_pin_positions(comp)))
-        for pin, position in old:
-            target = new.get(pin.name)
-            if target is not None and target != position:
-                moved[point_key(position)] = target
-    if moved:
-        _follow_pins(schematic, moved, {})
-
-
-def custom_spec_from_dict(data: Any) -> CustomComponentSpec | None:
+def _dict_to_custom_spec(data: Any) -> CustomComponentSpec | None:
     """Parse one serialized custom-component spec, or ``None`` if malformed.
 
     Permissive (coerce/skip rather than raise): a custom component is recoverable
@@ -791,8 +756,13 @@ def _dict_to_component(data: Any, index: int) -> Component:
         "scale": scale,
     }
 
-    # z_order is carried by every component (0.4+); older files omit it for plain
-    # components and it defaults to 0.
+    for field in ("label_anchor", "label_position"):
+        value = data.get(field, "center")
+        if not isinstance(value, str) or value not in LABEL_DIRECTIONS:
+            raise SchematicLoadError(f"{ctx}.{field} must be a label direction")
+        kwargs[field] = value
+
+    # Older files omit z_order for plain components.
     raw_z = data.get("z_order", 0)
     if not isinstance(raw_z, int) or isinstance(raw_z, bool):
         raise SchematicLoadError(f"{ctx}.z_order must be an integer")

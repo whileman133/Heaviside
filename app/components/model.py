@@ -11,6 +11,57 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
+LABEL_DIRECTIONS = {
+    "center": (0.5, 0.5),
+    "west": (0.0, 0.5),
+    "east": (1.0, 0.5),
+    "south east": (1.0, 1.0),
+    "north east": (1.0, 0.0),
+    "south west": (0.0, 1.0),
+    "north west": (0.0, 0.0),
+    "north": (0.5, 0.0),
+    "south": (0.5, 1.0),
+}
+POSITIONABLE_LABEL_KINDS = frozenset({
+    "rect", "circ", "ocirc", "diamondpole", "odiamondpole", "squarepole", "osquarepole",
+})
+SEVEN_SEGMENT_VALUES = (*map(str, range(16)), *"ABCDEF", "-")
+SEVEN_SEGMENT_DOTS = ("empty", "off", "on")
+_SEVEN_SEGMENT_MASKS = (
+    "1111110", "0110000", "1101101", "1111001", "0110011", "1011011", "1011111", "1110000",
+    "1111111", "1111011", "1110111", "0011111", "1001110", "0111101", "1001111", "1000111",
+)
+
+
+def seven_segment_display(comp: "Component") -> tuple[str, str, str, str] | None:
+    """Return the active mode, payload, dot and box options for a seven-segment display."""
+    if comp.kind != "bare7seg" or not any(
+        comp.variants.get(key) for key in ("seven_box", "seven_dot", "seven_val", "seven_bits")
+    ):
+        return None
+    dot = "none"
+    if comp.variants.get("seven_dot"):
+        index = max(0, min(len(SEVEN_SEGMENT_DOTS) - 1, comp.params.get("seven_dot", 0)))
+        dot = SEVEN_SEGMENT_DOTS[index]
+    box = "on" if comp.variants.get("seven_box") else "off"
+    if comp.variants.get("seven_val"):
+        value = SEVEN_SEGMENT_VALUES[max(0, min(len(SEVEN_SEGMENT_VALUES) - 1,
+                                                comp.params.get("seven_val", 0)))]
+        return "val", value, dot, box
+    bits = 0
+    if comp.variants.get("seven_bits"):
+        bits = max(0, min(127, comp.params.get("seven_bits", 0)))
+    return "bits", f"{bits:07b}", dot, box
+
+
+def seven_segment_mask(mode: str, payload: str) -> str:
+    if mode == "bits":
+        return payload
+    if payload == "-":
+        return "0000001"
+    return _SEVEN_SEGMENT_MASKS[int(payload, 16 if payload in "ABCDEF" else 10)]
+
+
 # ---------------------------------------------------------------------------
 # Per-instance component classes
 # ---------------------------------------------------------------------------
@@ -151,6 +202,12 @@ class Component:
     On the Qt canvas this maps directly to ``QGraphicsItem.setZValue()``.
     Persisted (``schematic/io.py``) only when non-zero."""
 
+    label_anchor: str = "center"
+    """Compass point on the label for kinds in :data:`POSITIONABLE_LABEL_KINDS`."""
+
+    label_position: str = "center"
+    """Compass point on the symbol or rectangle where the label attaches."""
+
     invert: bool = False
     """Reflect a path-style symbol along its local axis about the midpoint."""
 
@@ -244,8 +301,8 @@ class RectComponent(FontedComponent, StyledComponent, DrawingComponent):
 
     Fill, border width, and line style are carried as StyledComponent fields;
     ``span_override`` holds the (width, height) in GU.  Font fields come from
-    FontedComponent and style the centred text label.  ``options`` holds the
-    raw LaTeX text fragment drawn centred inside the box (empty = no text).
+    FontedComponent and style the label. ``options`` holds the raw LaTeX
+    fragment (empty = no text). The text is centred inside the box by default.
     """
 
     wire_connections: bool = False
@@ -406,10 +463,9 @@ class ComponentDef:
 
 @dataclass
 class CustomComponentSpec:
-    """Serializable user-defined component for the shared library and schematic files.
-
-    A document embeds its own definition so the component travels with the
-    ``.hv`` file and can render without LaTeX installed.
+    """Serializable record of one user-defined custom component, stored on the
+    document (:attr:`app.schematic.model.Schematic.custom_components`) so it travels
+    with the ``.hv`` file and re-renders without LaTeX installed.
 
     Carries everything needed to rebuild a runtime :class:`ComponentDef` plus its
     drawable geometry: the base kind, the user's scoped ``\\ctikzset`` and extra

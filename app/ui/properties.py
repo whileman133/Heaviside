@@ -38,7 +38,8 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QRegularExpression, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtGui import QRegularExpressionValidator
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -68,6 +69,10 @@ from app.components.library import supports_invert
 from app.components.shapes import style_capabilities
 from app.components.model import (
     ARC_ARROW_STYLES,
+    LABEL_DIRECTIONS,
+    POSITIONABLE_LABEL_KINDS,
+    SEVEN_SEGMENT_DOTS,
+    SEVEN_SEGMENT_VALUES,
     ArcComponent,
     BipoleComponent,
     CircleComponent,
@@ -806,7 +811,30 @@ class OptionsSection(InspectorSection):
         self._apply("Options", lambda s, cid: s.edit_component_options(cid, text))
 
 
-class NodeTextSection(InspectorSection):
+class LabelTextSection(InspectorSection):
+    def _build_placement(self) -> None:
+        directions = list(LABEL_DIRECTIONS)
+        self._placement = {}
+        for field, label in (("label_anchor", "Anchor"), ("label_position", "Position")):
+            def change(index, name=field, undo_label=label):
+                if index >= 0:
+                    self._apply(undo_label, lambda scene, cid:
+                                scene.edit_label_placement(cid, name, directions[index]))
+
+            row, combo = _make_combo_row(label, [direction.title() for direction in directions], change)
+            self._placement[field] = row, combo
+            self.body.addLayout(row)
+
+    def _load_placement(self, comp: Component) -> None:
+        enabled = comp.kind in POSITIONABLE_LABEL_KINDS
+        for field, (row, combo) in self._placement.items():
+            _set_row_visible(row, enabled)
+            if enabled:
+                with QSignalBlocker(combo):
+                    combo.setCurrentText(getattr(comp, field).title())
+
+
+class NodeTextSection(LabelTextSection):
     """Node text — the ``{…}`` slot of a node-style component (e.g. a transistor's
     ``$Q_1$`` or a power rail's ``$V_{cc}$``). Distinct from the node[…] options
     bracket (OptionsSection)."""
@@ -818,6 +846,7 @@ class NodeTextSection(InspectorSection):
         self._field.setPlaceholderText("e.g. $Q_1$")
         self._field.textChanged.connect(lambda _t: self._timer.start())
         self.body.addWidget(self._field)
+        self._build_placement()
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -830,6 +859,7 @@ class NodeTextSection(InspectorSection):
         return not isinstance(comp, DrawingComponent) and is_node_style(comp.kind)
 
     def _load(self, comp: Component) -> None:
+        self._load_placement(comp)
         # Same focus guard as OptionsSection: don't clobber in-progress typing.
         if not self._field.hasFocus():
             self._field.blockSignals(True)
@@ -970,7 +1000,7 @@ class PathLengthSection(InspectorSection):
                     lambda s, cid: s.set_component_length(cid, self._length.value()))
 
 
-class TextContentSection(InspectorSection):
+class TextContentSection(LabelTextSection):
     """Text content (stored in ``options``) for text_node and rect."""
 
     title = "Text content"
@@ -980,6 +1010,7 @@ class TextContentSection(InspectorSection):
         self._field.setPlaceholderText("Your text here")
         self._field.textChanged.connect(lambda _t: self._timer.start())
         self.body.addWidget(self._field)
+        self._build_placement()
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -990,6 +1021,7 @@ class TextContentSection(InspectorSection):
         return isinstance(comp, (TextNodeComponent, RectComponent, CircleComponent))
 
     def _load(self, comp: Component) -> None:
+        self._load_placement(comp)
         # Same focus guard as OptionsSection: don't clobber in-progress typing.
         if not self._field.hasFocus():
             self._field.blockSignals(True)
@@ -1048,6 +1080,79 @@ class BipoleLabelSection(InspectorSection):
             self._opts_field.text().strip(), self._label_field.text().strip()
         )
         self._apply("Label", lambda s, cid: s.edit_component_options(cid, options))
+
+
+class SevenSegmentSection(InspectorSection):
+    title = "Seven segment"
+
+    def applies_to(self, comp: Component) -> bool:
+        return comp.kind == "bare7seg"
+
+    def _build(self) -> None:
+        self._checks = {}
+        self._controls = {}
+        for name, label in (("seven_box", "Box"), ("seven_dot", "Dot"),
+                            ("seven_val", "Val"), ("seven_bits", "Bits")):
+            row = QHBoxLayout()
+            check = QCheckBox(label)
+            check.toggled.connect(lambda enabled, key=name: self._toggle(key, enabled))
+            self._checks[name] = check
+            row.addWidget(check)
+            if name in {"seven_dot", "seven_val"}:
+                control = QComboBox()
+                choices = (tuple(dot.title() for dot in SEVEN_SEGMENT_DOTS)
+                           if name == "seven_dot" else SEVEN_SEGMENT_VALUES)
+                control.addItems(choices)
+                control.currentIndexChanged.connect(lambda index, key=name: self._set_value(key, index))
+            elif name == "seven_bits":
+                control = QLineEdit()
+                control.setValidator(QRegularExpressionValidator(QRegularExpression("[01]{7}"), control))
+                control.setMaxLength(7)
+                control.setToolTip("Seven binary digits in segment order a–g")
+                control.editingFinished.connect(self._commit_bits)
+            else:
+                control = None
+            if control is not None:
+                self._controls[name] = control
+                row.addWidget(control, 1)
+            self.body.addLayout(row)
+
+    def _load(self, comp: Component) -> None:
+        for name, check in self._checks.items():
+            enabled = comp.variants.get(name, False)
+            with QSignalBlocker(check):
+                check.setChecked(enabled)
+            control = self._controls.get(name)
+            if control is not None:
+                control.setEnabled(enabled)
+                value = comp.params.get(name, 0)
+                with QSignalBlocker(control):
+                    if isinstance(control, QComboBox):
+                        control.setCurrentIndex(max(0, min(value, control.count() - 1)))
+                    elif not control.hasFocus() or not control.isModified():
+                        control.setText(f"{max(0, min(value, 127)):07b}")
+
+    def _toggle(self, name: str, enabled: bool) -> None:
+        values = {name: enabled}
+        if enabled and name in {"seven_val", "seven_bits"}:
+            other = "seven_bits" if name == "seven_val" else "seven_val"
+            values[other] = False
+        self._apply(self.title, lambda scene, cid: scene.set_component_accessories(cid, values))
+        if target := self._target():
+            scene, cid = target
+            comp = next((c for c in scene.schematic.components if c.id == cid), None)
+            if comp is not None:
+                self._load(comp)
+
+    def _set_value(self, name: str, value: int) -> None:
+        if value >= 0:
+            self._apply(self.title, lambda scene, cid: scene.set_component_param(cid, name, value))
+
+    def _commit_bits(self) -> None:
+        field = self._controls["seven_bits"]
+        if field.hasAcceptableInput() and field.isModified():
+            field.setModified(False)
+            self._set_value("seven_bits", int(field.text(), 2))
 
 
 class VariantSection(InspectorSection):
@@ -2191,6 +2296,7 @@ class PropertiesPanel(QWidget):
             TextContentSection(),
             BipoleLabelSection(),
             VariantSection(),
+            SevenSegmentSection(),
             ParamSection(),
             FontSection(),
             ArcSection(),

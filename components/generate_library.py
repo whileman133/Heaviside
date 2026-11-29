@@ -47,6 +47,7 @@ import extract_doc_anchors as eda                        # noqa: E402
 from app.components import generate as gen               # noqa: E402
 from app.components import library as lib                # noqa: E402
 from app.components import render                        # noqa: E402
+from app.components.model import LABEL_DIRECTIONS, POSITIONABLE_LABEL_KINDS  # noqa: E402
 
 OUT_DIR = ROOT / "components" / "generated"
 
@@ -151,7 +152,7 @@ _FILL_EXAMPLES = {
     'viscoe',
     'wbulb',
 }
-# The manual lists the fixed European keywords as aliases of its style-dependent examples.
+# The manual lists fixed keywords as aliases of the style-dependent examples.
 _EUROPEAN_RESISTORS = {
     "R": "european resistor",
     "vR": "variable european resistor",
@@ -159,6 +160,9 @@ _EUROPEAN_RESISTORS = {
     "pR": "european potentiometer",
     "ldR": "european light dependent resistor",
 }
+_AMERICAN_RESISTORS = {kind: keyword.replace("european", "american")
+                       for kind, keyword in _EUROPEAN_RESISTORS.items()}
+_FILL_EXAMPLES.update(_EUROPEAN_RESISTORS)
 _FILL_EXAMPLES.update(_EUROPEAN_RESISTORS.values())
 
 _PATH_VARIANTS = {
@@ -743,7 +747,7 @@ def _chip_param_entry(c: dict, origin: tuple) -> tuple[dict, dict] | None:
 # document setting (``library.STYLE_AXES``). Only these categories are probed (cheap),
 # and a component that doesn't actually respond stays untagged.
 _STYLE_AXIS_BY_CATEGORY = {
-    "Cap/Ind": "inductors", "Transformers": "inductors",
+    "Resistors": "resistors", "Cap/Ind": "inductors", "Transformers": "inductors",
 }
 
 
@@ -834,6 +838,7 @@ def _render_entry(kind: str, entry: dict, origin: tuple) -> tuple[dict, dict] | 
     de["bbox"] = gen.compute_bbox(merged, origin, entry["pins"])
     _add_fill_geometry(kind, entry, de, geometry)
     ta.add_accessories(kind, entry, de, geometry, origin)
+    _add_display_and_label_geometry(kind, entry, de, geometry, origin)
     if entry.get("text_anchor"):
         de["text_anchor"] = entry["text_anchor"]
     return de, geometry
@@ -845,7 +850,7 @@ def _add_fill_geometry(kind: str, entry: dict, definition: dict, geometry: dict)
     if kind not in _FILL_EXAMPLES:
         return
     key = lib.geometry_key(kind)
-    cases = [("", "", [])]
+    cases = [] if kind in _EUROPEAN_RESISTORS else [("", "", [])]
     cases.extend(("_" + variant["token"], ", " + variant["token"], [])
                  for variant in definition.get("variants", []))
     axis = definition.get("style_axis")
@@ -870,6 +875,33 @@ def _add_fill_geometry(kind: str, entry: dict, definition: dict, geometry: dict)
         target["filled_paths"] = styled["paths"]
         supported.append(selector)
     definition["fill_variants"] = supported
+
+
+
+def _add_display_and_label_geometry(kind: str, entry: dict, definition: dict,
+                                    geometry: dict, origin: tuple) -> None:
+    if kind in POSITIONABLE_LABEL_KINDS:
+        definition["label_positions"] = render.measure_anchors(kind, list(LABEL_DIRECTIONS))
+    if kind != "bare7seg":
+        return
+    geo_key = lib.geometry_key(kind)
+    definition["seven_segment_positions"] = positions = {}
+    for dot in ("none", "empty", "off", "on"):
+        keyword = f"seven segment bits=0000000 dot {dot} box off"
+        anchors = [p["anchor"] for p in definition["pins"]]
+        measured = render.measure_anchors(keyword, anchors)
+        pins = [{**pin, "offset": measured.get(pin["anchor"], pin["offset"])}
+                for pin in definition["pins"]]
+        for box in ("off", "on"):
+            display = {**entry, "tikz": f"seven segment bits=0000000 dot {dot} box {box}"}
+            shape = gen.geometry(display)
+            filled = gen.geometry(display, option=", fill=magenta")
+            for path in filled["paths"]:
+                if path["fill"] == "#f0f":
+                    path["fill"] = "user"
+            shape["filled_paths"] = filled["paths"]
+            geometry[f"{geo_key}:display:{dot}:{box}"] = shape
+            positions[f"{dot}:{box}"] = {"pins": pins, "bbox": gen.compute_bbox(shape, origin, pins)}
 
 
 def build(components: list[dict], pool: list[str], conditional: set[str], *,
@@ -1013,18 +1045,19 @@ def main() -> int:
     # interleaves them); the palette groups by category, preserving this order.
     comps = [c for c in db["components"].values() if c["keyword"] not in _EXCLUDE]
     comps.sort(key=lambda c: c.get("pos", 0))
-    with_european = []
+    with_fixed_resistors = []
     for component in comps:
         kind = component["keyword"]
-        european = _EUROPEAN_RESISTORS.get(kind)
-        if european:
-            american = european.replace("european", "american")
-            with_european.append({**component, "description": american.capitalize()})
-            if european not in db["components"]:
-                with_european.append({**component, "keyword": european, "description": european.capitalize()})
-        else:
-            with_european.append(component)
-    comps = with_european
+        generic_name = {"pR": "Potentiometer", "ldR": "Light-dependent resistor"}.get(kind)
+        with_fixed_resistors.append({**component, "description": generic_name}
+                                    if generic_name else component)
+        if kind in _EUROPEAN_RESISTORS:
+            for keyword in (_AMERICAN_RESISTORS[kind], _EUROPEAN_RESISTORS[kind]):
+                if keyword not in db["components"]:
+                    with_fixed_resistors.append({
+                        **component, "keyword": keyword, "description": keyword.capitalize(),
+                    })
+    comps = with_fixed_resistors
     if args.only:
         want = {k.strip() for k in args.only.split(",")}
         comps = [c for c in comps if c["keyword"] in want]

@@ -604,7 +604,7 @@ Beyond the families above, the library covers a broad set of additional CircuiTi
 
 - **Two-terminal bipoles** (`emission: "path"`): more resistors/sensors (`varistor`, `photoresistor`, NTC/PTC `thermistor`), capacitors (`vC`, `feC`, `cC`, `sC`, `piezoelectric`), inductors (`vL`, `sL`), thyristors (`thyristor`/SCR, `triac`), sources (`dcvsource`, `dcisource`, `vsourcesquare`, `vsourcetri`, `vsourceN`), switches (`spst`, `cute open/closed switch`, `reed`, `toggle switch`), instruments (`oscope`, `rmeter`), transducers (`loudspeaker`, `mic`, `buzzer`), signal-processing/RF **Blocks** (`amp`, `adc`, `dac`, `lowpass`/`highpass`/`bandpass`/`allpass`, `phaseshifter`, `detector`, `vco`), and misc (`afuse`, `squid`, `bulb`).
   - **Thyristor/triac gate (an off-axis pin on a path device).** `thyristor` and `triac` are two-terminal `to[…]` devices that additionally carry a third **`gate`** pin. Unlike the two anode/cathode terminals (which lie on the device axis), the gate sticks out perpendicular to it, at the native CircuiTikZ `gate` anchor (offset ≈ `(1.7, −0.77)` GU — off the 0.25 grid, so magnet-connected). No codegen change is needed: the device is still emitted as an anonymous `to[…]` (the gate stub is part of the symbol), and a wire connects to the gate **by coordinate**, because `component_pin_positions` transforms the gate offset with the *same* rotate-then-mirror transform CircuiTikZ uses to place the drawn stub — verified to coincide at all eight rotation×mirror cases (`test_codegen.test_thyristor_gate_pin_coincides_with_circuitikz_anchor`). The gate is `pins[2]`, so the axial terminal stays `pins[1]` for the resize/`default_span` machinery; `thyristor`/`triac` join the off-grid-pin invariant exemption.
-  - **Potentiometer wiper (an off-axis terminal on a path device).** A potentiometer is a *three*-terminal device; `pR` (american potentiometer) and the variable resistor `vR` carry a third **`wiper`** pin in addition to the two axial terminals (European versions have separate palette entries). Exactly like the thyristor gate, the wiper is the CircuiTikZ `wiper` anchor (off-axis, off the 0.25 grid → magnet-connected), kept as `pins[2]`, with `anchor: null` so a wire connects to it **by coordinate** (no codegen change; coincidence verified at all eight rotation×mirror cases by `test_codegen.test_potentiometer_wiper_pin_coincides_with_circuitikz_anchor`).
+  - **Potentiometer wiper (an off-axis terminal on a path device).** A potentiometer is a *three*-terminal device; `pR` (american potentiometer) and the variable resistor `vR` carry a third **`wiper`** pin in addition to the two axial terminals (fixed American and European versions have separate palette entries). Exactly like the thyristor gate, the wiper is the CircuiTikZ `wiper` anchor (off-axis, off the 0.25 grid → magnet-connected), kept as `pins[2]`, with `anchor: null` so a wire connects to it **by coordinate** (no codegen change; coincidence verified at all eight rotation×mirror cases by `test_codegen.test_potentiometer_wiper_pin_coincides_with_circuitikz_anchor`).
 
 **Length-resizable path symbols.** Every path (`to[…]`) symbol with two axial terminals (R, capacitor, diode, source, **and** the extra-pin devices: thyristor/triac, potentiometer, inductor) is **length-resizable** (`library.is_length_resizable`, `ComponentDef.resizable`): the user drags either end handle — or sets the inspector **Length** field (§10.3) — to lengthen the device. The **body keeps its natural size and the leads extend**, exactly as CircuiTikZ renders `to[…]` between two coordinates that are farther apart. Implementation: the length is stored in `span_override` as `(length, 0)` in the component's local frame; `component_pin_positions` places the far terminal at `position + rotate((length, 0))` (off-grid when rotated), the near terminal stays, and any **body-relative pin** (index ≥ 2 — a gate, wiper, or midtap) **shifts by half the length increase** so it stays attached to the body centred on the new midpoint. Codegen's `_two_terminal_line` emits the stretched axial endpoints (zero codegen change); the extra pin's wire connects at its shifted coordinate / named anchor, which CircuiTikZ draws at the same body-relative spot. The canvas reuses the resizable-annotation item infrastructure via `_ResizablePathItem` (a `_ResizableTwoTerminalItem` that paints the real SVG **symbol** instead of a line): `ComponentItem.paint`/`boundingRect` become span-aware (`_span_extension` — translate the whole symbol to the new midpoint, draw straight stub leads to each terminal, and draw the body-relative pin dots shifted to match). **Length only, along the component's existing axis** (orientation still comes from the rotation, §6.x), and **lengthen-only** (floored at the natural length — shrinking below it would overflow the body past the pins). The dragged end uses a **grid magnet** (`DragController._axis_pin` → `_snap_axis_length`): it snaps to the nearest 0.25-GU grid node **that lies on the axis** within `_GRID_MAGNET_GU`, else lands free off-grid ("snaps to grid but not required"). So an axis-aligned device snaps every 0.25, while a 45° device snaps to the diagonal grid crossings it actually passes through (spacing 0.25·√2) — not to 0.25 length steps. The raw cursor is plumbed through `preview_endpoint_drag`/`commit_endpoint_drag`; connected wires follow the moved pin (the existing `ResizeCommand` reshape). **Excluded**: nodes, grounds, and the bespoke annotations/boxes (which have their own resize). Helps draw, e.g., the 45°-diode bridge rectifier of [#38](https://github.com/whileman133/Heaviside/issues/38) (rotate to 45°, then lengthen to close the diamond).
   - **Centre taps (an on-axis third terminal on a path device).** Some devices document a centre tap on the device *axis*, between the two endpoints — distinct from the off-axis gate/wiper. The **inductor `midtap`** (at the body centre `(1.0, 0)`) is the canonical case; the centre-tapped source windings (`ioosource`/`voosource`/`oosourcetrans` → `centerprim`/`centersec`, and the AC-coupled `tacdc`/`tdcac`/`tacac` → `ac mid in`/`ac mid out`) carry the same kind of tap. The generator surfaces these by an explicit **name allowlist** (`generate_library._MIDSPAN_TAP_ANCHORS`) rather than a geometric "on-axis but not an endpoint" rule, because several devices document on-axis anchors that are merely *aliases* of the two main terminals (`anode`/`cathode`) or internal body points (`bin`/`bout`) — those stay folded into in/out. A centre tap is `pins[2]`, `anchor: null`, connected **by coordinate** (coincidence at all 8 cases: `test_codegen.test_inductor_midtap_pin_coincides_with_circuitikz_anchor`).
@@ -746,7 +746,7 @@ The canvas item draws the text centered at the position using a QFont with match
 **Rectangle (`rect`):**  
 `RectComponent.position` is the first corner (top-left when span is positive). `RectComponent.span_override` (or `default_span` = (2,2) when not set) gives the offset `(dx, dy)` to the opposite corner. The draw style is carried by the shared `StyledComponent` fields — `line_style` (e.g. `dashed`, `dotted`, `dash dot`) and `fill_color` — plus the unified `Component.line_width` (pt) for the outline, and composed into the `\draw[…]` argument by `compose_style_options()` (the same helper used for `bipole`). The canvas item draws the rectangle with the selected style and shows a square drag handle at the far corner when selected (no circuit pin dots). Resizing via the corner handle is undoable via `ResizeCommand`; style edits via the per-field `SetFillColorCommand` / `SetComponentLineWidthCommand` / `SetLineStyleCommand`.
 
-**Centred text (block-diagram label).** `RectComponent.options` holds a raw LaTeX text fragment (same convention as a `text_node`: `$…$` typesets as math, plain text renders verbatim) drawn **centred** (horizontally and vertically) inside the box. Appearance is controlled by the `FontedComponent` fields (`font_size` default 12 pt, `font_bold`, `font_italic`, `font_family`). On the canvas the fragment is typeset via the shared async `render_async` path (`RectItem._request_vector` → centred `_vec_path`, raw-text fallback until it renders), mirroring `TextNodeItem`/`BipoleItem`. **Double-clicking** a rect activates an in-place editor (the shared `LabelTextItem`) centred in the box, pre-filled with `options`; **Enter** or focus-loss commits via `edit_component_options` (`EditCommand`), **Escape** cancels — the painted text is suppressed while editing. The text is edited verbatim (no comma↔newline conversion). The **Text content** inspector field edits the same `options`.
+**Text (block-diagram label).** `RectComponent.options` holds a raw LaTeX text fragment (same convention as a `text_node`: `$…$` typesets as math, plain text renders verbatim) centred inside the box by default. **Anchor** chooses the point on the label, and **Position** chooses the point on the rectangle. Each offers the eight compass directions and Center. Appearance is controlled by the `FontedComponent` fields (`font_size` default 12 pt, `font_bold`, `font_italic`, `font_family`). On the canvas the fragment is typeset via the shared async `render_async` path (`RectItem._request_vector` → positioned `_vec_path`, raw-text fallback until it renders), mirroring `TextNodeItem`/`BipoleItem`. **Double-clicking** a rect activates an in-place editor (the shared `LabelTextItem`) at the label placement, pre-filled with `options`; **Enter** or focus-loss commits via `edit_component_options` (`EditCommand`), **Escape** cancels — the painted text is suppressed while editing. The text is edited verbatim (no comma↔newline conversion). The **Text content** inspector field edits the same `options`.
 
 **Edge wire connections (opt-in).** When `wire_connections` is on, every 0.25 GU grid point on the rectangle's perimeter (`rect_perimeter_points`, empty when the flag is off) is a wire-connection point — exposed through `component_connection_points` (which returns the perimeter for a rect, named pins otherwise). A wire endpoint landing on an edge is **connected** (no open-circle terminal; see §6.4) and **follows the rectangle** when it is moved (uniform translation) or **resized** (an anchored scale about the fixed corner: a connection point P maps to `position + (P − position)·(new_span/old_span)`, snapped to 0.25 GU, so each edge point stays on its corresponding edge). Move-follow reuses the shared `reshape_wire_points`; resize-follow is computed by `reshape.compute_box_resize_reshape` (applied by `ResizeCommand`, and ghosted from the same function by the live preview in `drag.py`). Rect edge points do **not** trigger junction dots, but **are** offered as wire-drawing snap targets (`nearest_connection_point`) and as **SELECT-mode wire auto-start** targets: clicking an *unconnected* edge point (tightly, within `PIN_GRAB_GU`) starts a new wire there, exactly like clicking a free component pin (`unconnected_pin_at` uses `nearest_connection_point`). The connection points are drawn as small **muted-red dots** around the perimeter (`RectItem._connection_dots_local`, `_CONN_DOT_COLOR`/`_CONN_DOT_R` — smaller and more translucent than a component pin) so the connection rail is visible without being obtrusive (no dots when the flag is off — `_draw_connection_dots`); clicking the rect *interior* (not on a dot) still selects/drags it. `RectComponent.options` holds the rect's centred text, loaded verbatim; its draw style lives in the dedicated `StyledComponent` fields (see §9.4).
 
@@ -786,16 +786,15 @@ A re-layered (`z_order ≠ 0`) circuit component is emitted in **its own** `\dra
 
 The palette shows the **library's own categories** — the CircuiTikZ manual's sections (e.g. Resistors, Cap/Ind, Diodes, Sources, Grounds, Transistors, Tubes, Amplifiers, Blocks, Switches, Logic, Flip-flops, Mux/Demux, Chips, Instruments, Transformers, Misc) in the manual's section order (`_CATEGORY_DOC` in `app/ui/palette.py`), with the bespoke **Drawing** category appended at the end (the bespoke `open`/`short` fold into **Resistors**, the manual section they're documented in, at the **front** where the manual lists them — `short` overrides its library slot in place, `open` is anchored right after it — rather than an invented "Annotations" group). The palette does **not** refine or split the registry categories: there is no engineer-facing remap, no Logic→gates/blocks split, and no Sources→Supplies split — the category a component carries in the data file is the category it appears under. A category the palette has no entry for still appears (after the documented ones), so a new category never silently hides its components. **Within** a category the components are in the **manual's own order**. The generator sorts every component by its **source position** in the manual (`scrape_manual` records each component's `pos`; `generate_library` sorts by it) — the scrape's separate node (`\circuitdesc`) and path (`\circuitdescbip`) passes would otherwise interleave a category's symbols — so `definitions.json`, and hence `REGISTRY`, lists each category's components in the sequence the manual presents them. The palette buckets `REGISTRY` by category (preserving that order) and orders the categories themselves by `_CATEGORY_DOC`.
 
-**Resistors and document symbol style.** The American resistor, variable
-resistor, potentiometer, resistive sensor, and light-dependent resistor have
-distinct European counterparts. Both families support line colour. The
-European bodies support fill. A pre-0.14 document with
-`symbol_style.resistors = "european"` migrates these five kinds on load and
-retains wires at named pins when their offsets change. The inductors axis
-still selects American, cute, or European geometry for inductors and
-transformers. The generator stores its geometry under
-`geometry_key(kind):<value>`; codegen scopes the corresponding settings to the
-picture.
+**Resistors and document symbol style.** The generic resistor, variable
+resistor, potentiometer, resistive sensor, and light-dependent resistor
+(`R`, `vR`, `pR`, `sR`, and `ldR`) follow the document's `resistors`
+style. Fixed American and European counterparts may be mixed in the same
+schematic and use explicit CircuiTikZ keywords. European versions of these
+parts support fill. Older files retain their component kinds, style, and
+connections. The `inductors` axis selects American, cute, or European geometry
+for inductors and transformers. The generator stores alternate geometry under
+`geometry_key(kind):<value>` and export scopes the settings to the picture.
 
 **Input counts and accessories.** Variable-input gates expose **Number inputs**
 in Properties. The IEEE family also exposes **Inner inputs**, where **All**
@@ -1087,18 +1086,18 @@ stack (it mutates `Schematic.custom_components` directly and marks the document 
 
 **Data.** A `CustomComponentSpec` (`app/components/model.py`) holds the base kind,
 the scoped `ctikzset`, the `extra_options`, the re-measured `pins` (name / offset /
-anchor), the `bbox`, the `default_span`, and the captured `geometry`. Specs are stored in the user's persistent library. Placement embeds the spec in
-`Schematic.custom_components` so it travels with the `.hv` file (§9.4).
-Opening an older project adopts definitions missing from the library. A
-project's embedded copy takes precedence for the same kind. `app/components/custom.py` builds a spec (`build_custom`) and
+anchor), the `bbox`, the `default_span`, and the captured `geometry`. Specs live on
+the document (`Schematic.custom_components`, §4.4) so they travel with the `.hv` file
+(format 0.11, §9.4). `app/components/custom.py` builds a spec (`build_custom`) and
 converts it to a runtime `ComponentDef` (`spec_to_component_def`) whose
 `tikz_keyword`/`label_slots` are inherited from the base and whose `base_kind`,
 `ctikzset`, `extra_options`, and `geometry` carry the customisation.
 
-**Runtime registration.** `registry.sync_runtime_components` registers the shared
-library and overlays the active project's embedded definitions. The palette
-refreshes on document replacement and custom-library changes.
-`register_runtime_component` adds the definition to
+**Runtime registration.** Custom components are document-scoped, so they are injected
+into the registry at runtime rather than baked into the bundled library.
+`registry.sync_runtime_components(schematic)` (called by `scene.set_schematic`, which
+fires `document_replaced` for the palette) scrubs the previous document's customs and
+registers the current document's; `register_runtime_component` adds the def to
 `REGISTRY` and the captured geometry to the canvas store
 (`svgsym.set_runtime_geometry`, consulted by `symbol_paths` ahead of the bundled
 geometry). The captured geometry is rendered in the **same fixed bounding box** as
@@ -1895,7 +1894,19 @@ After junction and open-endpoint nodes, the generator emits standalone commands 
 \node at (2,1) {$H(s)$};
 ```
 
-`(x2,y2) = (x1+dx, y1+dy)` where `(dx,dy)` is `span_override` when set, or `default_span = (2,2)` otherwise. `STYLE` is composed by `compose_style_options()` from `line_style`, the unified `line_width`, `line_color` (as `draw=<c>`), and `fill_color`, in that order — the bracket is omitted when all are default. When `Component.options` (the centred text) is non-empty, `_centered_text_line` appends a separate `\node[font=…] at (cx,cy) {text};` centred on the rectangle (`(cx,cy) = (x1+dx/2, y1+dy/2)`); the font option reuses `_text_node_line`'s composition (omitted at the default 12 pt / no styling), and a text-free rect emits only the `\draw` line. The `y_flip` transform applies to all coordinates.
+`(x2,y2) = (x1+dx, y1+dy)` where `(dx,dy)` is `span_override` when set, or `default_span = (2,2)` otherwise. `STYLE` is composed by `compose_style_options()` from `line_style`, the unified `line_width`, `line_color` (as `draw=<c>`), and `fill_color`, in that order — the bracket is omitted when all are default. When `Component.options` (the centred text) is non-empty, `_centered_text_line` appends a separate `\node[font=…] at (cx,cy) {text};` at the selected compass position on the rectangle (the centre by default), with an `anchor=` option for a non-centred label anchor; the font option reuses `_text_node_line`'s composition (omitted at the default 12 pt / no styling), and a text-free rect emits only the `\draw` line. The `y_flip` transform applies to all coordinates.
+
+**Terminal labels.** For `circ`, `ocirc`, `diamondpole`, `odiamondpole`,
+`squarepole`, and `osquarepole`, the separate label node uses the selected
+`anchor=` and references the symbol's selected compass anchor. Center
+references the existing `.text` anchor.
+
+**Seven-segment displays.** Properties exposes Box, Dot, Val, and Bits for
+`bare7seg`. Export uses CircuiTikZ's `seven segment val=… dot … box …` or
+`seven segment bits=… dot … box …` key. Val and Bits are mutually exclusive.
+Val accepts 0–15, A–F, and minus. Bits accepts seven binary digits in a–g
+order. Clearing the Dot checkbox selects `none`. With Dot enabled, choose
+`empty`, `off`, or `on`.
 
 **Circles** (`circle`):
 
@@ -2324,8 +2335,10 @@ Format versions:
   (`start_angle`, `end_angle`, `radius`, `arrow_style`, plus the existing
   `line_color`). Transistor accessories and chip numbering use the existing
   `variants` map. IEEE gate input settings use the existing `params` map.
-  The loader removes the retired resistor style axis from earlier versions
-  and migrates European components and their connected auxiliary pins.
+  Rectangles and the six terminal symbols store non-centre `label_anchor` and
+  `label_position` settings. Seven-segment controls use the existing `variants`
+  and `params` maps.
+  The document resistor style remains valid in earlier versions and in 0.14.
   Bundled examples are saved as 0.14.
 
 ### 9.5 Bundled Examples
@@ -3571,13 +3584,12 @@ and in a menu and that triggering it opens `_ISSUES_URL` via
 **Symbol line style, line colour and fill (§7.8).** `test_shapes.py` verifies the capability tables against the registry and checks canvas fill pixels. `test_codegen.test_symbol_style_stays_in_component_options` checks option placement and unsupported styles. `test_styled_node_keeps_its_named_wire_anchor` covers anchor preservation. The slow `test_annotated_symbol_fill_stays_inside_body` compiles american and european annotation cases with `pdflatex` and compares raster colours. `test_properties.py` covers row visibility and capability-aware bulk edits with undo. `test_io.py` covers the appearance round trip and format 0.13 compatibility.
 
 **Format 0.14 and component controls.** Regression tests cover loading a
-European-styled 0.13 drawing with a wired wiper, saving in 0.14, and exporting
-the same European component. The example test verifies every bundled example
+European-styled 0.13 drawing with a wired wiper, saving in 0.14, and preserving
+its document setting and component kind on export. The example test verifies every bundled example
 uses the current format. Targeted tests cover arc persistence and arrow tips,
 inversion with attached wires, configurable chip numbering and upright labels,
 native fill variants, transistor dropdown combinations, and the IEEE 32-input
-rack. The window and scene tests cover wheel pan axes and persistence of
-custom components across projects and fresh application windows.
+rack. The scene tests cover both wheel pan axes.
 
 ### 13.3 Integration Tests
 

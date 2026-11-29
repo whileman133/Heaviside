@@ -35,6 +35,7 @@ from PySide6.QtGui import (
     QBrush,
     QColor,
     QFont,
+    QFontMetricsF,
     QPainter,
     QPainterPath,
     QPainterPathStroker,
@@ -63,7 +64,14 @@ from app.canvas.svgsym import (
     dash_for_pen,
     effective_color,
     is_thick,
+    seven_segment_paths,
     symbol_paths,
+)
+from app.components.model import (
+    LABEL_DIRECTIONS,
+    POSITIONABLE_LABEL_KINDS,
+    seven_segment_display,
+    seven_segment_mask,
 )
 from app.components.registry import REGISTRY
 from app.components.shapes import symbol_style
@@ -586,6 +594,7 @@ class _SlotLabel(QGraphicsItem):
         self._step = 0.0                      # stacking offset along _dir
         self._inv = QTransform()              # screen-rel -> parent-local
         self._centered = False                # centre on the axis vs. beside it
+        self._label_anchor: tuple[float, float] | None = None
         self._opaque_bg = True                # opaque backdrop behind a centred label
 
     def set_opaque_background(self, opaque: bool) -> None:
@@ -609,6 +618,7 @@ class _SlotLabel(QGraphicsItem):
         step: float,
         inv: QTransform,
         centered: bool = False,
+        label_anchor: tuple[float, float] | None = None,
     ) -> None:
         """Set this slot's text and screen-space offset direction/placement.
 
@@ -622,6 +632,7 @@ class _SlotLabel(QGraphicsItem):
         self._step = step
         self._inv = inv
         self._centered = centered
+        self._label_anchor = label_anchor
         if fragment != (self._fragment or ""):
             self._fragment = fragment or None
             if not fragment:
@@ -648,6 +659,11 @@ class _SlotLabel(QGraphicsItem):
         r = self._path.boundingRect()
         s = _VEC_SCALE
         w, h = r.width() * s, r.height() * s
+        if self._label_anchor is not None:
+            fx, fy = self._label_anchor
+            anchor = QPointF(r.left() * s + fx * w, r.top() * s + fy * h)
+            self.setPos(self._inv.map(self._center_rel - anchor))
+            return
         u = self._dir
         # The upright label's half-extent along the offset direction.
         label_half = abs(u.x()) * w / 2.0 + abs(u.y()) * h / 2.0
@@ -991,7 +1007,8 @@ class ComponentItem(QGraphicsItem):
 
     def _instance_bbox(self) -> tuple:
         from app.components import library
-        nd = library.accessory_record(self._component) or library.param_n_data(self._component)
+        nd = (library.seven_segment_record(self._component) or library.accessory_record(self._component)
+              or library.param_n_data(self._component))
         bbox = tuple(nd["bbox"]) if nd else self._defn.bbox
         if self._component.invert and library.supports_invert(self._component):
             x0, y0, x1, y1 = bbox
@@ -1100,6 +1117,11 @@ class ComponentItem(QGraphicsItem):
         from app.components import library
         from app.canvas.svgsym import symbol_paths
         c = self._component
+        if display := seven_segment_display(c):
+            _, _, dot, box = display
+            key = f"bare7seg:display:{dot}:{box}"
+            if symbol_paths(key):
+                return key
         base = c.kind + library.param_geometry_suffix(c) + library.variant_geometry_suffix(
             c.kind, c.variants)
         axis = library.style_axis(c.kind)
@@ -1349,6 +1371,10 @@ class ComponentItem(QGraphicsItem):
     def _node_text_anchor_rel(self) -> QPointF:
         """The node's measured CircuiTikZ text anchor in screen-relative pixels."""
         tx, ty = self._defn.text_anchor
+        comp = self._component
+        if comp.kind in POSITIONABLE_LABEL_KINDS and comp.label_position != "center":
+            positions = _library.load_library()[comp.kind].get("label_positions", {})
+            tx, ty = positions.get(comp.label_position, (tx, ty))
         dx, dy = self._node_side_offset_px()
         return self.transform().map(QPointF(tx * GRID_PX + dx, ty * GRID_PX + dy))
 
@@ -1361,9 +1387,11 @@ class ComponentItem(QGraphicsItem):
         editing = self._node_text_editor.is_editing
         text = "" if (self._ghost or editing) else (self._component.node_text or "")
         self._node_text_item.setTransform(counter)
+        comp = self._component
+        anchor = LABEL_DIRECTIONS[comp.label_anchor] if comp.kind in POSITIONABLE_LABEL_KINDS else None
         self._node_text_item.configure(
             text, QPointF(1.0, 0.0), self._node_text_anchor_rel(),
-            0.0, 0.0, geom["inv"], centered=True,
+            0.0, 0.0, geom["inv"], centered=True, label_anchor=anchor,
         )
         self._node_text_item.setVisible(bool(text))
 
@@ -1498,7 +1526,9 @@ class ComponentItem(QGraphicsItem):
         inv, _ = t.inverted()
         er = self._node_text_editor.boundingRect()
         target = self._node_text_anchor_rel()
-        return inv.map(QPointF(target.x() - er.width() / 2.0, target.y() - er.height() / 2.0))
+        comp = self._component
+        fx, fy = LABEL_DIRECTIONS[comp.label_anchor] if comp.kind in POSITIONABLE_LABEL_KINDS else (0.5, 0.5)
+        return inv.map(target - QPointF(er.width() * fx, er.height() * fy))
 
     # ------------------------------------------------------------------
     # State helpers
@@ -1697,6 +1727,10 @@ class ComponentItem(QGraphicsItem):
         syms = symbol_paths(geometry_kind, filled=True) if _fc else plain
         fill_index = body_fill_index(geometry_kind) if _fc and syms is plain else None
         fill_path = plain[fill_index] if fill_index is not None else None
+        display = seven_segment_display(self._component)
+        if display and geometry_kind.startswith("bare7seg:display:"):
+            mode, value, _, _ = display
+            syms = seven_segment_paths(geometry_kind, seven_segment_mask(mode, value), filled=bool(_fc))
         syms = self._paths_with_gate_inputs(syms)
         # A two-port block's inner symbol stays upright like CircuiTikZ's (the box
         # and leads turn with the item; the A/D diagonal, waves, text do not).
@@ -1728,6 +1762,8 @@ class ComponentItem(QGraphicsItem):
         for _i, sym in enumerate(syms):
             path = upright.get(_i, base[_i])
             pen_w = _stroke_px(sym.stroke_width, lw_scale) / s
+            if self._component.kind == "bare7seg" and sym.stroke_width > 3:
+                pen_w = sym.stroke_width * PX_PER_PT / s
             bounds = sym.path.boundingRect()
             # Path-symbol leads touch an axial terminal. CircuiTikZ draws them
             # outside the symbol, with the surrounding circuit's stroke.
@@ -1738,7 +1774,7 @@ class ComponentItem(QGraphicsItem):
                 effective_color(sym.stroke_color, color), pen_w,
                 "" if lead else _ls, "" if lead else _lc, color,
                 dash_for_pen(sym.dash, PX_PER_PT, pen_w) if sym.dash else None)
-            painter.setPen(pen)
+            painter.setPen(Qt.NoPen if display and sym.stroke_color == "none" else pen)
             if _fc and (sym.fill_color == "user" or sym is fill_path):
                 painter.setBrush(QBrush(_resolve_tikz_color(_fc)))
             elif sym.filled:
@@ -3434,32 +3470,38 @@ class RectItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
     def _options_from_editable(self, text: str) -> str:
         return text
 
+    def _label_rect(self, width: float, height: float) -> QRectF:
+        box = QRectF(QPointF(), self._endpoint_px()).normalized()
+        fx, fy = LABEL_DIRECTIONS[self._component.label_position]
+        ax, ay = LABEL_DIRECTIONS[self._component.label_anchor]
+        x = box.left() + fx * box.width() - ax * width
+        y = box.top() + fy * box.height() - ay * height
+        return QRectF(x, y, width, height)
+
+    def _label_size(self) -> tuple[float, float]:
+        if self._vec_path is not None:
+            bounds = self._vec_path.boundingRect()
+            scale = self._vec_scale()
+            return bounds.width() * scale, bounds.height() * scale
+        metrics = QFontMetricsF(_fonted_qfont(self._component))
+        return metrics.horizontalAdvance(self._component.options), metrics.height()
+
     def begin_options_edit(self) -> None:
-        """Activate inline editing of the centred text, centred in the box."""
+        """Activate inline editing at the label placement."""
         if self._options_item.is_editing:
             return
         self._options_item.setFont(_fonted_qfont(self._component))
         self._options_item.setTransform(QTransform())
         self._options_item.setPlainText(self._component.options)
-        ep = self._endpoint_px()
-        cx = (min(0.0, ep.x()) + max(0.0, ep.x())) / 2
-        cy = (min(0.0, ep.y()) + max(0.0, ep.y())) / 2
         er = self._options_item.boundingRect()
-        self._options_item.setPos(cx - er.width() / 2, cy - er.height() / 2)
+        self._options_item.setPos(self._label_rect(er.width(), er.height()).topLeft() - er.topLeft())
         self._options_item.setVisible(True)
         self._options_item.begin_edit()
 
     def boundingRect(self) -> QRectF:
         base = super().boundingRect()
-        if self._vec_path is not None and not self._options_item.is_editing:
-            ep = self._endpoint_px()
-            cx = (min(0.0, ep.x()) + max(0.0, ep.x())) / 2
-            cy = (min(0.0, ep.y()) + max(0.0, ep.y())) / 2
-            scale = self._vec_scale()
-            r = self._vec_path.boundingRect()
-            w, h = r.width() * scale, r.height() * scale
-            m = 2.0
-            text_rect = QRectF(cx - w / 2 - m, cy - h / 2 - m, w + 2 * m, h + 2 * m)
+        if self._component.options and not self._options_item.is_editing and not self._ghost:
+            text_rect = self._label_rect(*self._label_size()).adjusted(-2, -2, 2, 2)
             return base.united(text_rect)
         return base
 
@@ -3524,24 +3566,25 @@ class RectItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
 
         self._draw_shape(painter, color, rect)
 
-        # Centred text label (component.options); typeset math when rendered,
+        # Separate label (component.options); typeset math when rendered,
         # raw text otherwise.  Suppressed while the inline editor is active.
         text = self._component.options
         if text and not self._ghost and not self._options_item.is_editing:
+            label = self._label_rect(*self._label_size())
             if self._vec_path is not None:
                 scale = self._vec_scale()
                 pr = self._vec_path.boundingRect()
                 painter.save()
-                painter.translate(rect.center().x(), rect.center().y())
+                painter.translate(label.topLeft())
                 painter.scale(scale, scale)
-                painter.translate(-pr.center().x(), -pr.center().y())
+                painter.translate(-pr.topLeft())
                 painter.fillPath(self._vec_path, QBrush(QColor(color)))
                 painter.restore()
             else:
                 painter.setFont(_fonted_qfont(self._component))
                 painter.setPen(_pen(color, LINE_W))
                 painter.setBrush(Qt.NoBrush)
-                painter.drawText(rect, Qt.AlignCenter, text)
+                painter.drawText(label, Qt.AlignCenter | Qt.TextDontClip, text)
 
     def _connection_dots_local(self) -> list[QPointF]:
         """Local-px connection points to mark with dots — the full perimeter at

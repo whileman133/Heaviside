@@ -607,10 +607,52 @@
       ]
     },
     "R": {
-      "display_name": "American resistor",
+      "display_name": "Resistor",
       "category": "Resistors",
       "emission": "path",
       "tikz": "R",
+      "labels": [
+        "l",
+        "l_",
+        "v",
+        "v^",
+        "i",
+        "i_"
+      ],
+      "bbox": [
+        0.0,
+        -0.25,
+        2.05,
+        0.25
+      ],
+      "pins": [
+        {
+          "name": "in",
+          "offset": [
+            0.0,
+            0.0
+          ],
+          "anchor": null
+        },
+        {
+          "name": "out",
+          "offset": [
+            2.0,
+            0.0
+          ],
+          "anchor": null
+        }
+      ],
+      "style_axis": "resistors",
+      "fill_variants": [
+        ":european"
+      ]
+    },
+    "american resistor": {
+      "display_name": "American resistor",
+      "category": "Resistors",
+      "emission": "path",
+      "tikz": "american resistor",
       "labels": [
         "l",
         "l_",
@@ -686,7 +728,7 @@
       ]
     },
     "vR": {
-      "display_name": "Variable american resistor",
+      "display_name": "Variable resistor",
       "category": "Resistors",
       "emission": "path",
       "tikz": "vR",
@@ -703,6 +745,56 @@
         -0.5,
         2.05,
         0.5
+      ],
+      "pins": [
+        {
+          "name": "in",
+          "offset": [
+            0.0,
+            0.0
+          ],
+          "anchor": null
+        },
+        {
+          "name": "out",
+          "offset": [
+            2.0,
+            0.0
+          ],
+          "anchor": null
+        },
+        {
+          "name": "wiper",
+          "offset": [
+            0.776,
+            0.42
+          ],
+          "anchor": null
+        }
+      ],
+      "style_axis": "resistors",
+      "fill_variants": [
+        ":european"
+      ]
+    },
+    "variable american resistor": {
+      "display_name": "Variable american resistor",
+      "category": "Resistors",
+      "emission": "path",
+      "tikz": "variable american resistor",
+      "labels": [
+        "l",
+        "l_",
+        "v",
+        "v^",
+        "i",
+        "i_"
+      ],
+      "bbox": [
+        0.0,
+        -0.45,
+        2.05,
+        0.45
       ],
       "pins": [
         {
@@ -781,10 +873,60 @@
       ]
     },
     "pR": {
-      "display_name": "American potentiometer",
+      "display_name": "Potentiometer",
       "category": "Resistors",
       "emission": "path",
       "tikz": "pR",
+      "labels": [
+        "l",
+        "l_",
+        "v",
+        "v^",
+        "i",
+        "i_"
+      ],
+      "bbox": [
+        0.0,
+        -0.6,
+        2.05,
+        0.25
+      ],
+      "pins": [
+        {
+          "name": "in",
+          "offset": [
+            0.0,
+            0.0
+          ],
+          "anchor": null
+        },
+        {
+          "name": "out",
+          "offset": [
+            2.0,
+            0.0
+          ],
+          "anchor": null
+        },
+        {
+          "name": "wiper",
+          "offset": [
+            1.0,
+            -0.56
+          ],
+          "anchor": null
+        }
+      ],
+      "style_axis": "resistors",
+      "fill_variants": [
+        ":european"
+      ]
+    },
+    "american potentiometer": {
+      "display_name": "American potentiometer",
+      "category": "Resistors",
+      "emission": "path",
+      "tikz": "american potentiometer",
       "labels": [
         "l",
         "l_",
@@ -876,10 +1018,60 @@
       ]
     },
     "sR": {
-      "display_name": "American resistive sensor",
+      "display_name": "Resistive sensor",
       "category": "Resistors",
       "emission": "path",
       "tikz": "sR",
+      "labels": [
+        "l",
+        "l_",
+        "v",
+        "v^",
+        "i",
+        "i_"
+      ],
+      "bbox": [
+        0.0,
+        -0.45,
+        2.05,
+        0.45
+      ],
+      "pins": [
+        {
+          "name": "in",
+          "offset": [
+            0.0,
+            0.0
+          ],
+          "anchor": null
+        },
+        {
+          "name": "out",
+          "offset": [
+            2.0,
+            0.0
+          ],
+          "anchor": null
+        },
+        {
+          "name": "wiper",
+          "offset": [
+            0.496,
+            0.42
+          ],
+          "anchor": null
+        }
+      ],
+      "style_axis": "resistors",
+      "fill_variants": [
+        ":european"
+      ]
+    },
+    "american resistive sensor": {
+      "display_name": "American resistive sensor",
+      "category": "Resistors",
+      "emission": "path",
+      "tikz": "american resistive sensor",
       "labels": [
         "l",
         "l_",
@@ -971,10 +1163,52 @@
       ]
     },
     "ldR": {
-      "display_name": "American light dependent resistor",
+      "display_name": "Light-dependent resistor",
       "category": "Resistors",
       "emission": "path",
       "tikz": "ldR",
+      "labels": [
+        "l",
+        "l_",
+        "v",
+        "v^",
+        "i",
+        "i_"
+      ],
+      "bbox": [
+        0.0,
+        -0.8,
+        2.05,
+        0.6
+      ],
+      "pins": [
+        {
+          "name": "in",
+          "offset": [
+            0.0,
+            0.0
+          ],
+          "anchor": null
+        },
+        {
+          "name": "out",
+          "offset": [
+            2.0,
+            0.0
+          ],
+          "anchor": null
+        }
+      ],
+      "style_axis": "resistors",
+      "fill_variants": [
+        ":european"
+      ]
+    },
+    "american light dependent resistor": {
+      "display_name": "American light dependent resistor",
+      "category": "Resistors",
+      "emission": "path",
+      "tikz": "american light dependent resistor",
       "labels": [
         "l",
         "l_",
@@ -8326,7 +8560,45 @@
       "text_anchor": [
         0.0,
         0.0
-      ]
+      ],
+      "label_positions": {
+        "center": [
+          0.0,
+          -0.0
+        ],
+        "west": [
+          -0.056,
+          -0.0
+        ],
+        "east": [
+          0.056,
+          -0.0
+        ],
+        "south east": [
+          0.056,
+          0.056
+        ],
+        "north east": [
+          0.056,
+          -0.056
+        ],
+        "south west": [
+          -0.056,
+          0.056
+        ],
+        "north west": [
+          -0.056,
+          -0.056
+        ],
+        "north": [
+          0.0,
+          -0.056
+        ],
+        "south": [
+          0.0,
+          0.056
+        ]
+      }
     },
     "ocirc": {
       "display_name": "Unconnected terminal",
@@ -8353,7 +8625,45 @@
       "text_anchor": [
         0.0,
         0.0
-      ]
+      ],
+      "label_positions": {
+        "center": [
+          0.0,
+          -0.0
+        ],
+        "west": [
+          -0.056,
+          -0.0
+        ],
+        "east": [
+          0.056,
+          -0.0
+        ],
+        "south east": [
+          0.056,
+          0.056
+        ],
+        "north east": [
+          0.056,
+          -0.056
+        ],
+        "south west": [
+          -0.056,
+          0.056
+        ],
+        "north west": [
+          -0.056,
+          -0.056
+        ],
+        "north": [
+          0.0,
+          -0.056
+        ],
+        "south": [
+          0.0,
+          0.056
+        ]
+      }
     },
     "diamondpole": {
       "display_name": "Diamond-square terminal",
@@ -8380,7 +8690,45 @@
       "text_anchor": [
         0.0,
         0.0
-      ]
+      ],
+      "label_positions": {
+        "center": [
+          0.0,
+          -0.0
+        ],
+        "west": [
+          -0.0792,
+          -0.0
+        ],
+        "east": [
+          0.0792,
+          -0.0
+        ],
+        "south east": [
+          0.0792,
+          0.0792
+        ],
+        "north east": [
+          0.0792,
+          -0.0792
+        ],
+        "south west": [
+          -0.0792,
+          0.0792
+        ],
+        "north west": [
+          -0.0792,
+          -0.0792
+        ],
+        "north": [
+          0.0,
+          -0.0792
+        ],
+        "south": [
+          0.0,
+          0.0792
+        ]
+      }
     },
     "odiamondpole": {
       "display_name": "Open diamond-square terminal",
@@ -8407,7 +8755,45 @@
       "text_anchor": [
         0.0,
         0.0
-      ]
+      ],
+      "label_positions": {
+        "center": [
+          0.0,
+          -0.0
+        ],
+        "west": [
+          -0.0792,
+          -0.0
+        ],
+        "east": [
+          0.0792,
+          -0.0
+        ],
+        "south east": [
+          0.0792,
+          0.0792
+        ],
+        "north east": [
+          0.0792,
+          -0.0792
+        ],
+        "south west": [
+          -0.0792,
+          0.0792
+        ],
+        "north west": [
+          -0.0792,
+          -0.0792
+        ],
+        "north": [
+          0.0,
+          -0.0792
+        ],
+        "south": [
+          0.0,
+          0.0792
+        ]
+      }
     },
     "squarepole": {
       "display_name": "Square-shape terminal",
@@ -8434,7 +8820,45 @@
       "text_anchor": [
         0.0,
         0.0
-      ]
+      ],
+      "label_positions": {
+        "center": [
+          0.0,
+          -0.0
+        ],
+        "west": [
+          -0.056,
+          -0.0
+        ],
+        "east": [
+          0.056,
+          -0.0
+        ],
+        "south east": [
+          0.056,
+          0.056
+        ],
+        "north east": [
+          0.056,
+          -0.056
+        ],
+        "south west": [
+          -0.056,
+          0.056
+        ],
+        "north west": [
+          -0.056,
+          -0.056
+        ],
+        "north": [
+          0.0,
+          -0.056
+        ],
+        "south": [
+          0.0,
+          0.056
+        ]
+      }
     },
     "osquarepole": {
       "display_name": "Open square-shape terminal",
@@ -8461,7 +8885,45 @@
       "text_anchor": [
         0.0,
         0.0
-      ]
+      ],
+      "label_positions": {
+        "center": [
+          0.0,
+          -0.0
+        ],
+        "west": [
+          -0.056,
+          -0.0
+        ],
+        "east": [
+          0.056,
+          -0.0
+        ],
+        "south east": [
+          0.056,
+          0.056
+        ],
+        "north east": [
+          0.056,
+          -0.056
+        ],
+        "south west": [
+          -0.056,
+          0.056
+        ],
+        "north west": [
+          -0.056,
+          -0.056
+        ],
+        "north": [
+          0.0,
+          -0.056
+        ],
+        "south": [
+          0.0,
+          0.056
+        ]
+      }
     },
     "bnc": {
       "display_name": "BNC connector",
@@ -68689,7 +69151,1113 @@
       "text_anchor": [
         0.0,
         0.0
-      ]
+      ],
+      "seven_segment_positions": {
+        "none:off": {
+          "pins": [
+            {
+              "name": "a",
+              "offset": [
+                0.0,
+                -0.56
+              ],
+              "anchor": "a"
+            },
+            {
+              "name": "b",
+              "offset": [
+                0.28,
+                -0.28
+              ],
+              "anchor": "b"
+            },
+            {
+              "name": "c",
+              "offset": [
+                0.28,
+                0.28
+              ],
+              "anchor": "c"
+            },
+            {
+              "name": "d",
+              "offset": [
+                0.0,
+                0.56
+              ],
+              "anchor": "d"
+            },
+            {
+              "name": "f",
+              "offset": [
+                -0.28,
+                -0.28
+              ],
+              "anchor": "f"
+            },
+            {
+              "name": "g",
+              "offset": [
+                0.0,
+                -0.0
+              ],
+              "anchor": "g"
+            },
+            {
+              "name": "dot",
+              "offset": [
+                0.28,
+                0.56
+              ],
+              "anchor": "dot"
+            },
+            {
+              "name": "north",
+              "offset": [
+                0.0,
+                -0.6654
+              ],
+              "anchor": "north"
+            },
+            {
+              "name": "north east",
+              "offset": [
+                0.3854,
+                -0.6654
+              ],
+              "anchor": "north east"
+            },
+            {
+              "name": "east",
+              "offset": [
+                0.3854,
+                -0.0
+              ],
+              "anchor": "east"
+            },
+            {
+              "name": "south east",
+              "offset": [
+                0.3854,
+                0.6654
+              ],
+              "anchor": "south east"
+            },
+            {
+              "name": "south",
+              "offset": [
+                0.0,
+                0.6654
+              ],
+              "anchor": "south"
+            },
+            {
+              "name": "south west",
+              "offset": [
+                -0.3854,
+                0.6654
+              ],
+              "anchor": "south west"
+            },
+            {
+              "name": "west",
+              "offset": [
+                -0.3854,
+                -0.0
+              ],
+              "anchor": "west"
+            },
+            {
+              "name": "north west",
+              "offset": [
+                -0.3854,
+                -0.6654
+              ],
+              "anchor": "north west"
+            },
+            {
+              "name": "e",
+              "offset": [
+                -0.28,
+                0.28
+              ],
+              "anchor": "e"
+            }
+          ],
+          "bbox": [
+            -0.4,
+            -0.7,
+            0.4,
+            0.7
+          ]
+        },
+        "none:on": {
+          "pins": [
+            {
+              "name": "a",
+              "offset": [
+                0.0,
+                -0.56
+              ],
+              "anchor": "a"
+            },
+            {
+              "name": "b",
+              "offset": [
+                0.28,
+                -0.28
+              ],
+              "anchor": "b"
+            },
+            {
+              "name": "c",
+              "offset": [
+                0.28,
+                0.28
+              ],
+              "anchor": "c"
+            },
+            {
+              "name": "d",
+              "offset": [
+                0.0,
+                0.56
+              ],
+              "anchor": "d"
+            },
+            {
+              "name": "f",
+              "offset": [
+                -0.28,
+                -0.28
+              ],
+              "anchor": "f"
+            },
+            {
+              "name": "g",
+              "offset": [
+                0.0,
+                -0.0
+              ],
+              "anchor": "g"
+            },
+            {
+              "name": "dot",
+              "offset": [
+                0.28,
+                0.56
+              ],
+              "anchor": "dot"
+            },
+            {
+              "name": "north",
+              "offset": [
+                0.0,
+                -0.6654
+              ],
+              "anchor": "north"
+            },
+            {
+              "name": "north east",
+              "offset": [
+                0.3854,
+                -0.6654
+              ],
+              "anchor": "north east"
+            },
+            {
+              "name": "east",
+              "offset": [
+                0.3854,
+                -0.0
+              ],
+              "anchor": "east"
+            },
+            {
+              "name": "south east",
+              "offset": [
+                0.3854,
+                0.6654
+              ],
+              "anchor": "south east"
+            },
+            {
+              "name": "south",
+              "offset": [
+                0.0,
+                0.6654
+              ],
+              "anchor": "south"
+            },
+            {
+              "name": "south west",
+              "offset": [
+                -0.3854,
+                0.6654
+              ],
+              "anchor": "south west"
+            },
+            {
+              "name": "west",
+              "offset": [
+                -0.3854,
+                -0.0
+              ],
+              "anchor": "west"
+            },
+            {
+              "name": "north west",
+              "offset": [
+                -0.3854,
+                -0.6654
+              ],
+              "anchor": "north west"
+            },
+            {
+              "name": "e",
+              "offset": [
+                -0.28,
+                0.28
+              ],
+              "anchor": "e"
+            }
+          ],
+          "bbox": [
+            -0.4,
+            -0.7,
+            0.4,
+            0.7
+          ]
+        },
+        "empty:off": {
+          "pins": [
+            {
+              "name": "a",
+              "offset": [
+                0.0,
+                -0.56
+              ],
+              "anchor": "a"
+            },
+            {
+              "name": "b",
+              "offset": [
+                0.28,
+                -0.28
+              ],
+              "anchor": "b"
+            },
+            {
+              "name": "c",
+              "offset": [
+                0.28,
+                0.28
+              ],
+              "anchor": "c"
+            },
+            {
+              "name": "d",
+              "offset": [
+                0.0,
+                0.56
+              ],
+              "anchor": "d"
+            },
+            {
+              "name": "f",
+              "offset": [
+                -0.28,
+                -0.28
+              ],
+              "anchor": "f"
+            },
+            {
+              "name": "g",
+              "offset": [
+                0.0,
+                -0.0
+              ],
+              "anchor": "g"
+            },
+            {
+              "name": "dot",
+              "offset": [
+                0.4206,
+                0.56
+              ],
+              "anchor": "dot"
+            },
+            {
+              "name": "north",
+              "offset": [
+                0.0,
+                -0.6654
+              ],
+              "anchor": "north"
+            },
+            {
+              "name": "north east",
+              "offset": [
+                0.526,
+                -0.6654
+              ],
+              "anchor": "north east"
+            },
+            {
+              "name": "east",
+              "offset": [
+                0.526,
+                -0.0
+              ],
+              "anchor": "east"
+            },
+            {
+              "name": "south east",
+              "offset": [
+                0.526,
+                0.6654
+              ],
+              "anchor": "south east"
+            },
+            {
+              "name": "south",
+              "offset": [
+                0.0,
+                0.6654
+              ],
+              "anchor": "south"
+            },
+            {
+              "name": "south west",
+              "offset": [
+                -0.3854,
+                0.6654
+              ],
+              "anchor": "south west"
+            },
+            {
+              "name": "west",
+              "offset": [
+                -0.3854,
+                -0.0
+              ],
+              "anchor": "west"
+            },
+            {
+              "name": "north west",
+              "offset": [
+                -0.3854,
+                -0.6654
+              ],
+              "anchor": "north west"
+            },
+            {
+              "name": "e",
+              "offset": [
+                -0.28,
+                0.28
+              ],
+              "anchor": "e"
+            }
+          ],
+          "bbox": [
+            -0.4,
+            -0.7,
+            0.55,
+            0.7
+          ]
+        },
+        "empty:on": {
+          "pins": [
+            {
+              "name": "a",
+              "offset": [
+                0.0,
+                -0.56
+              ],
+              "anchor": "a"
+            },
+            {
+              "name": "b",
+              "offset": [
+                0.28,
+                -0.28
+              ],
+              "anchor": "b"
+            },
+            {
+              "name": "c",
+              "offset": [
+                0.28,
+                0.28
+              ],
+              "anchor": "c"
+            },
+            {
+              "name": "d",
+              "offset": [
+                0.0,
+                0.56
+              ],
+              "anchor": "d"
+            },
+            {
+              "name": "f",
+              "offset": [
+                -0.28,
+                -0.28
+              ],
+              "anchor": "f"
+            },
+            {
+              "name": "g",
+              "offset": [
+                0.0,
+                -0.0
+              ],
+              "anchor": "g"
+            },
+            {
+              "name": "dot",
+              "offset": [
+                0.4206,
+                0.56
+              ],
+              "anchor": "dot"
+            },
+            {
+              "name": "north",
+              "offset": [
+                0.0,
+                -0.6654
+              ],
+              "anchor": "north"
+            },
+            {
+              "name": "north east",
+              "offset": [
+                0.526,
+                -0.6654
+              ],
+              "anchor": "north east"
+            },
+            {
+              "name": "east",
+              "offset": [
+                0.526,
+                -0.0
+              ],
+              "anchor": "east"
+            },
+            {
+              "name": "south east",
+              "offset": [
+                0.526,
+                0.6654
+              ],
+              "anchor": "south east"
+            },
+            {
+              "name": "south",
+              "offset": [
+                0.0,
+                0.6654
+              ],
+              "anchor": "south"
+            },
+            {
+              "name": "south west",
+              "offset": [
+                -0.3854,
+                0.6654
+              ],
+              "anchor": "south west"
+            },
+            {
+              "name": "west",
+              "offset": [
+                -0.3854,
+                -0.0
+              ],
+              "anchor": "west"
+            },
+            {
+              "name": "north west",
+              "offset": [
+                -0.3854,
+                -0.6654
+              ],
+              "anchor": "north west"
+            },
+            {
+              "name": "e",
+              "offset": [
+                -0.28,
+                0.28
+              ],
+              "anchor": "e"
+            }
+          ],
+          "bbox": [
+            -0.4,
+            -0.7,
+            0.55,
+            0.7
+          ]
+        },
+        "off:off": {
+          "pins": [
+            {
+              "name": "a",
+              "offset": [
+                0.0,
+                -0.56
+              ],
+              "anchor": "a"
+            },
+            {
+              "name": "b",
+              "offset": [
+                0.28,
+                -0.28
+              ],
+              "anchor": "b"
+            },
+            {
+              "name": "c",
+              "offset": [
+                0.28,
+                0.28
+              ],
+              "anchor": "c"
+            },
+            {
+              "name": "d",
+              "offset": [
+                0.0,
+                0.56
+              ],
+              "anchor": "d"
+            },
+            {
+              "name": "f",
+              "offset": [
+                -0.28,
+                -0.28
+              ],
+              "anchor": "f"
+            },
+            {
+              "name": "g",
+              "offset": [
+                0.0,
+                -0.0
+              ],
+              "anchor": "g"
+            },
+            {
+              "name": "dot",
+              "offset": [
+                0.4206,
+                0.56
+              ],
+              "anchor": "dot"
+            },
+            {
+              "name": "north",
+              "offset": [
+                0.0,
+                -0.6654
+              ],
+              "anchor": "north"
+            },
+            {
+              "name": "north east",
+              "offset": [
+                0.526,
+                -0.6654
+              ],
+              "anchor": "north east"
+            },
+            {
+              "name": "east",
+              "offset": [
+                0.526,
+                -0.0
+              ],
+              "anchor": "east"
+            },
+            {
+              "name": "south east",
+              "offset": [
+                0.526,
+                0.6654
+              ],
+              "anchor": "south east"
+            },
+            {
+              "name": "south",
+              "offset": [
+                0.0,
+                0.6654
+              ],
+              "anchor": "south"
+            },
+            {
+              "name": "south west",
+              "offset": [
+                -0.3854,
+                0.6654
+              ],
+              "anchor": "south west"
+            },
+            {
+              "name": "west",
+              "offset": [
+                -0.3854,
+                -0.0
+              ],
+              "anchor": "west"
+            },
+            {
+              "name": "north west",
+              "offset": [
+                -0.3854,
+                -0.6654
+              ],
+              "anchor": "north west"
+            },
+            {
+              "name": "e",
+              "offset": [
+                -0.28,
+                0.28
+              ],
+              "anchor": "e"
+            }
+          ],
+          "bbox": [
+            -0.4,
+            -0.7,
+            0.55,
+            0.7
+          ]
+        },
+        "off:on": {
+          "pins": [
+            {
+              "name": "a",
+              "offset": [
+                0.0,
+                -0.56
+              ],
+              "anchor": "a"
+            },
+            {
+              "name": "b",
+              "offset": [
+                0.28,
+                -0.28
+              ],
+              "anchor": "b"
+            },
+            {
+              "name": "c",
+              "offset": [
+                0.28,
+                0.28
+              ],
+              "anchor": "c"
+            },
+            {
+              "name": "d",
+              "offset": [
+                0.0,
+                0.56
+              ],
+              "anchor": "d"
+            },
+            {
+              "name": "f",
+              "offset": [
+                -0.28,
+                -0.28
+              ],
+              "anchor": "f"
+            },
+            {
+              "name": "g",
+              "offset": [
+                0.0,
+                -0.0
+              ],
+              "anchor": "g"
+            },
+            {
+              "name": "dot",
+              "offset": [
+                0.4206,
+                0.56
+              ],
+              "anchor": "dot"
+            },
+            {
+              "name": "north",
+              "offset": [
+                0.0,
+                -0.6654
+              ],
+              "anchor": "north"
+            },
+            {
+              "name": "north east",
+              "offset": [
+                0.526,
+                -0.6654
+              ],
+              "anchor": "north east"
+            },
+            {
+              "name": "east",
+              "offset": [
+                0.526,
+                -0.0
+              ],
+              "anchor": "east"
+            },
+            {
+              "name": "south east",
+              "offset": [
+                0.526,
+                0.6654
+              ],
+              "anchor": "south east"
+            },
+            {
+              "name": "south",
+              "offset": [
+                0.0,
+                0.6654
+              ],
+              "anchor": "south"
+            },
+            {
+              "name": "south west",
+              "offset": [
+                -0.3854,
+                0.6654
+              ],
+              "anchor": "south west"
+            },
+            {
+              "name": "west",
+              "offset": [
+                -0.3854,
+                -0.0
+              ],
+              "anchor": "west"
+            },
+            {
+              "name": "north west",
+              "offset": [
+                -0.3854,
+                -0.6654
+              ],
+              "anchor": "north west"
+            },
+            {
+              "name": "e",
+              "offset": [
+                -0.28,
+                0.28
+              ],
+              "anchor": "e"
+            }
+          ],
+          "bbox": [
+            -0.4,
+            -0.7,
+            0.55,
+            0.7
+          ]
+        },
+        "on:off": {
+          "pins": [
+            {
+              "name": "a",
+              "offset": [
+                0.0,
+                -0.56
+              ],
+              "anchor": "a"
+            },
+            {
+              "name": "b",
+              "offset": [
+                0.28,
+                -0.28
+              ],
+              "anchor": "b"
+            },
+            {
+              "name": "c",
+              "offset": [
+                0.28,
+                0.28
+              ],
+              "anchor": "c"
+            },
+            {
+              "name": "d",
+              "offset": [
+                0.0,
+                0.56
+              ],
+              "anchor": "d"
+            },
+            {
+              "name": "f",
+              "offset": [
+                -0.28,
+                -0.28
+              ],
+              "anchor": "f"
+            },
+            {
+              "name": "g",
+              "offset": [
+                0.0,
+                -0.0
+              ],
+              "anchor": "g"
+            },
+            {
+              "name": "dot",
+              "offset": [
+                0.4206,
+                0.56
+              ],
+              "anchor": "dot"
+            },
+            {
+              "name": "north",
+              "offset": [
+                0.0,
+                -0.6654
+              ],
+              "anchor": "north"
+            },
+            {
+              "name": "north east",
+              "offset": [
+                0.526,
+                -0.6654
+              ],
+              "anchor": "north east"
+            },
+            {
+              "name": "east",
+              "offset": [
+                0.526,
+                -0.0
+              ],
+              "anchor": "east"
+            },
+            {
+              "name": "south east",
+              "offset": [
+                0.526,
+                0.6654
+              ],
+              "anchor": "south east"
+            },
+            {
+              "name": "south",
+              "offset": [
+                0.0,
+                0.6654
+              ],
+              "anchor": "south"
+            },
+            {
+              "name": "south west",
+              "offset": [
+                -0.3854,
+                0.6654
+              ],
+              "anchor": "south west"
+            },
+            {
+              "name": "west",
+              "offset": [
+                -0.3854,
+                -0.0
+              ],
+              "anchor": "west"
+            },
+            {
+              "name": "north west",
+              "offset": [
+                -0.3854,
+                -0.6654
+              ],
+              "anchor": "north west"
+            },
+            {
+              "name": "e",
+              "offset": [
+                -0.28,
+                0.28
+              ],
+              "anchor": "e"
+            }
+          ],
+          "bbox": [
+            -0.4,
+            -0.7,
+            0.55,
+            0.7
+          ]
+        },
+        "on:on": {
+          "pins": [
+            {
+              "name": "a",
+              "offset": [
+                0.0,
+                -0.56
+              ],
+              "anchor": "a"
+            },
+            {
+              "name": "b",
+              "offset": [
+                0.28,
+                -0.28
+              ],
+              "anchor": "b"
+            },
+            {
+              "name": "c",
+              "offset": [
+                0.28,
+                0.28
+              ],
+              "anchor": "c"
+            },
+            {
+              "name": "d",
+              "offset": [
+                0.0,
+                0.56
+              ],
+              "anchor": "d"
+            },
+            {
+              "name": "f",
+              "offset": [
+                -0.28,
+                -0.28
+              ],
+              "anchor": "f"
+            },
+            {
+              "name": "g",
+              "offset": [
+                0.0,
+                -0.0
+              ],
+              "anchor": "g"
+            },
+            {
+              "name": "dot",
+              "offset": [
+                0.4206,
+                0.56
+              ],
+              "anchor": "dot"
+            },
+            {
+              "name": "north",
+              "offset": [
+                0.0,
+                -0.6654
+              ],
+              "anchor": "north"
+            },
+            {
+              "name": "north east",
+              "offset": [
+                0.526,
+                -0.6654
+              ],
+              "anchor": "north east"
+            },
+            {
+              "name": "east",
+              "offset": [
+                0.526,
+                -0.0
+              ],
+              "anchor": "east"
+            },
+            {
+              "name": "south east",
+              "offset": [
+                0.526,
+                0.6654
+              ],
+              "anchor": "south east"
+            },
+            {
+              "name": "south",
+              "offset": [
+                0.0,
+                0.6654
+              ],
+              "anchor": "south"
+            },
+            {
+              "name": "south west",
+              "offset": [
+                -0.3854,
+                0.6654
+              ],
+              "anchor": "south west"
+            },
+            {
+              "name": "west",
+              "offset": [
+                -0.3854,
+                -0.0
+              ],
+              "anchor": "west"
+            },
+            {
+              "name": "north west",
+              "offset": [
+                -0.3854,
+                -0.6654
+              ],
+              "anchor": "north west"
+            },
+            {
+              "name": "e",
+              "offset": [
+                -0.28,
+                0.28
+              ],
+              "anchor": "e"
+            }
+          ],
+          "bbox": [
+            -0.4,
+            -0.7,
+            0.55,
+            0.7
+          ]
+        }
+      }
     },
     "bandpassp": {
       "display_name": "bandpass, plot style",

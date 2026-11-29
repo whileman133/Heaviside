@@ -1305,12 +1305,13 @@ def test_mirror_v_roundtrips_and_is_omitted_when_off(tmp_path: Path) -> None:
     assert loaded["b"].mirror_v is False
 
 
-def test_legacy_european_resistors_migrate_with_wires(tmp_path: Path) -> None:
+def test_legacy_european_resistors_keep_document_style_and_wires(tmp_path: Path) -> None:
     from app.codegen.circuitikz import generate
     from app.components.library import resolved_pins
+    from app.components.model import SymbolComponent
     from app.schematic.model import component_pin_positions, route_pin_aware
 
-    part = Component(id="r", kind="vR", position=(0, 0), rotation=90, options="")
+    part = SymbolComponent(id="r", kind="vR", position=(0, 0), rotation=90, options="")
     pins = dict(zip((p.name for p in resolved_pins(part)), component_pin_positions(part)))
     wire = Wire(id="w", points=route_pin_aware((-1, -1), pins["wiper"]))
     original = Schematic(version="0.13", name="legacy", components=[part], wires=[wire],
@@ -1321,12 +1322,12 @@ def test_legacy_european_resistors_migrate_with_wires(tmp_path: Path) -> None:
     data["version"] = "0.13"
     path.write_text(json.dumps(data))
 
-    migrated = load(path)
-    part = migrated.components[0]
-    assert part.kind == "variable european resistor"
-    assert migrated.symbol_style == {"inductors": "cute"}
-    pins = dict(zip((p.name for p in resolved_pins(part)), component_pin_positions(part)))
-    assert migrated.wires[0].points[-1] == pins["wiper"]
-    assert "to[variable european resistor" in generate(migrated)
-    save(migrated, path)
-    assert load(path).components[0].kind == part.kind
+    opened = load(path)
+    assert opened.components == original.components
+    assert opened.wires == original.wires
+    assert opened.symbol_style == original.symbol_style
+    source = generate(opened)
+    assert r"\ctikzset{resistor=european}" in source
+    assert "to[vR" in source
+    save(opened, path)
+    assert load(path).symbol_style == original.symbol_style

@@ -45,7 +45,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 from PySide6.QtGui import QPainterPath, QTransform
@@ -273,6 +273,25 @@ _THICK_THRESHOLD = 0.6
 
 def is_thick(stroke_width: float) -> bool:
     return stroke_width >= _THICK_THRESHOLD
+
+
+@lru_cache(maxsize=1024)
+def seven_segment_paths(kind: str, mask: str, *, filled: bool = False) -> tuple[SymbolPath, ...]:
+    """Light the requested segments in the native all-off display geometry."""
+    paths = list(symbol_paths(kind, filled=filled))
+    # CircuiTikZ draws any box or background first. The first gray stroke
+    # starts the seven segments in a–g order, before the decimal point.
+    start = next(i for i, path in enumerate(paths) if path.stroke_color == "#e6e6e6")
+    for i, bit in enumerate(mask):
+        if bit == "1":
+            index = start + 3 * i
+            line, first, last = paths[index:index + 3]
+            paths[index:index + 3] = (
+                replace(line, stroke_color="#f00"),
+                replace(first, fill_color="#f00"),
+                replace(last, fill_color="#f00"),
+            )
+    return tuple(paths)
 
 
 @lru_cache(maxsize=None)
