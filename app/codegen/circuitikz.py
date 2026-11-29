@@ -1099,17 +1099,15 @@ def _node_orientation(comp: Component) -> tuple[bool, bool, int]:
 
 
 def _separate_node_label(comp: Component) -> bool:
-    return not _library.has_chip_pin_numbers(comp.kind) or comp.mirror or comp.mirror_v
+    return _library.separate_node_label(comp)
 
 
 def _node_label(comp: Component, node_id: str, text: str) -> str:
     """Place upright text at the transformed symbol's text anchor."""
-    anchor = "center"
+    anchor = _library.node_label_anchor(comp)
     position = "text"
-    if comp.kind in POSITIONABLE_LABEL_KINDS:
-        anchor = comp.label_anchor
-        if comp.label_position != "center":
-            position = comp.label_position
+    if comp.kind in POSITIONABLE_LABEL_KINDS and comp.label_position != "center":
+        position = comp.label_position
     options = f"anchor={anchor}"
     colours = {}
     for option in split_top_level(_label_args(comp)):

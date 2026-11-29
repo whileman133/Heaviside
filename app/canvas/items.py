@@ -1387,12 +1387,19 @@ class ComponentItem(QGraphicsItem):
         editing = self._node_text_editor.is_editing
         text = "" if (self._ghost or editing) else (self._component.node_text or "")
         self._node_text_item.setTransform(counter)
-        comp = self._component
-        anchor = LABEL_DIRECTIONS[comp.label_anchor] if comp.kind in POSITIONABLE_LABEL_KINDS else None
-        self._node_text_item.configure(
-            text, QPointF(1.0, 0.0), self._node_text_anchor_rel(),
-            0.0, 0.0, geom["inv"], centered=True, label_anchor=anchor,
-        )
+        fraction = self._node_text_fraction()
+        if fraction is None:
+            # Inline text, west-anchored at the text anchor like CircuiTikZ:
+            # direction east, base_dist 0, not centred (left edge at the anchor).
+            self._node_text_item.configure(
+                text, QPointF(1.0, 0.0), self._node_text_anchor_rel(),
+                0.0, 0.0, geom["inv"], False,
+            )
+        else:
+            self._node_text_item.configure(
+                text, QPointF(1.0, 0.0), self._node_text_anchor_rel(),
+                0.0, 0.0, geom["inv"], centered=True, label_anchor=fraction,
+            )
         self._node_text_item.setVisible(bool(text))
 
     def _slot_direction(self, key: str, geom: dict) -> QPointF:
@@ -1526,9 +1533,20 @@ class ComponentItem(QGraphicsItem):
         inv, _ = t.inverted()
         er = self._node_text_editor.boundingRect()
         target = self._node_text_anchor_rel()
-        comp = self._component
-        fx, fy = LABEL_DIRECTIONS[comp.label_anchor] if comp.kind in POSITIONABLE_LABEL_KINDS else (0.5, 0.5)
+        fx, fy = self._node_text_fraction() or LABEL_DIRECTIONS["west"]
         return inv.map(target - QPointF(er.width() * fx, er.height() * fy))
+
+    def _node_text_fraction(self) -> tuple[float, float] | None:
+        """Where the node-text label is pinned to its anchor, as a fraction of the
+        label's box: the separate label's compass anchor (the export's ``anchor=``),
+        the centre for a chip's inline label, or ``None`` for other inline text,
+        which CircuiTikZ west-anchors at the text anchor."""
+        comp = self._component
+        if _library.separate_node_label(comp):
+            return LABEL_DIRECTIONS[_library.node_label_anchor(comp)]
+        if _library.has_chip_pin_numbers(comp.kind):
+            return LABEL_DIRECTIONS["center"]
+        return None
 
     # ------------------------------------------------------------------
     # State helpers

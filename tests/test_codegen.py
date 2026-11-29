@@ -387,17 +387,34 @@ def test_opamp_node() -> None:
 # node_text — the node-style {…} slot (§5, #32)
 # ---------------------------------------------------------------------------
 
-def test_node_text_multi_terminal_uses_separate_centered_label() -> None:
-    comp = _comp("npn", position=(2.0, 2.0), node_text="$Q_1$")
+def test_node_text_multi_terminal_inline_in_node_braces() -> None:
+    """An upright, unmirrored node's text goes inline in the node's own {…} — the
+    CircuiTikZ-idiomatic ``node[npn] (id) {$Q_1$}`` form, unchanged from earlier
+    releases so existing drawings keep their label placement."""
+    src = generate(_schematic(_comp("npn", position=(2.0, 2.0), node_text="$Q_1$")))
+    assert "node[npn" in src and ") {$Q_1$}" in src
+    assert ".text)" not in src                   # no separate label node
+    # No node_text → empty braces.
+    bare = generate(_schematic(_comp("npn", position=(2.0, 2.0))))
+    assert "(node_" in bare and ") {}" in bare
+
+
+@pytest.mark.parametrize(("rotation", "mirror", "anchor"), [
+    (0, True, "east"),      # mirrored: the label extends left, away from the body
+    (90, False, "north"),   # rotated clockwise: the label hangs below, upright
+    (270, False, "south"),
+    (90, True, "north"),
+])
+def test_transformed_node_text_is_an_upright_label_away_from_the_body(
+        rotation, mirror, anchor) -> None:
+    """Inline text would turn or mirror with the node, so a rotated or mirrored
+    node gets a separate upright label, anchored on the side facing away from the
+    symbol (the npn's text anchor sits just right of its body)."""
+    comp = _comp("npn", rotation=rotation, mirror=mirror, node_text="$Q_1$")
     src = generate(_schematic(comp))
     name = f"node_{comp.id[:8]}"
-    assert f"node[npn] ({name}) {{}}" in src
-    assert f"node[anchor=center] at ({name}.text) {{$Q_1$}}" in src
-
-    comp.node_text = ""
-    bare = generate(_schematic(comp))
-    assert f"node[npn] ({name}) {{}}" in bare
-    assert f"({name}.text)" not in bare
+    assert f"({name}) {{}}" in src
+    assert f"node[anchor={anchor}] at ({name}.text) {{$Q_1$}}" in src
 
 
 @pytest.mark.parametrize("kind", ["dipchip", "qfpchip"])
@@ -453,11 +470,20 @@ def test_single_terminal_node_uses_standalone_node_at_syntax() -> None:
 
 
 def test_node_text_on_single_terminal_node() -> None:
-    comp = _comp("vcc", node_text="$V_{cc}$", options="color=blue")
+    """A single-terminal node (power rail) is emitted as a standalone ``\\node at``
+    command with node_text in {…} and its options in the node[…] bracket (no l=→label
+    hack)."""
+    src = generate(_schematic(_comp("vcc", node_text="$V_{cc}$", options="color=blue")))
+    assert r"\node[vcc, color=blue] at (0,0) {$V_{cc}$};" in src
+    assert "label=right" not in src                     # legacy hack is gone
+
+
+def test_mirrored_single_terminal_node_text_keeps_the_label_colour() -> None:
+    comp = _comp("vcc", mirror=True, node_text="$V_{cc}$", options="color=blue")
     src = generate(_schematic(comp))
     name = f"node_{comp.id[:8]}"
-    assert rf"\node[vcc, color=blue] ({name}) at (0,0) {{}}" in src
-    assert f"node[anchor=center, text=blue] at ({name}.text) {{$V_{{cc}}$}};" in src
+    assert rf"\node[vcc, xscale=-1, color=blue] ({name}) at (0,0) {{}}" in src
+    assert f"node[anchor=south, text=blue] at ({name}.text) {{$V_{{cc}}$}};" in src
 
 
 def test_node_text_ignored_for_path_style() -> None:
@@ -2845,17 +2871,21 @@ def test_mirrored_bipole_box_is_centred_between_its_pins(rotation) -> None:
         assert got == (pytest.approx(want[0], abs=0.01), pytest.approx(want[1], abs=0.01))
 
 
-@pytest.mark.parametrize("kind", ["op amp", "dipchip", "vcc"])
-@pytest.mark.parametrize(("rotation", "mirror", "mirror_v"), [
-    (0, True, False),
-    (180, True, True),
-    (270, False, True),
+_MIRROR_CASES = [(0, True, False), (180, True, True), (270, False, True)]
+
+
+@pytest.mark.parametrize(("kind", "anchors"), [
+    ("op amp", ["center"] * 3),           # text anchor at the centre
+    ("dipchip", ["center"] * 3),          # chips centre their label
+    ("vcc", ["south", "north", "east"]),  # above the rail, wherever that lands
 ])
-def test_mirrored_node_text_uses_an_upright_label(kind, rotation, mirror, mirror_v):
+@pytest.mark.parametrize("case", range(len(_MIRROR_CASES)))
+def test_mirrored_node_text_uses_an_upright_label(kind, anchors, case):
+    rotation, mirror, mirror_v = _MIRROR_CASES[case]
     comp = _comp(kind, rotation=rotation, mirror=mirror, node_text="$A_1$")
     comp.mirror_v = mirror_v
     source = generate(_schematic(comp), y_flip=True)
     name = f"node_{comp.id[:8]}"
     assert f"] ({name}) " in source
-    assert f"node[anchor=center] at ({name}.text) {{$A_1$}}" in source
+    assert f"node[anchor={anchors[case]}] at ({name}.text) {{$A_1$}}" in source
     assert r"\rotatebox" not in source

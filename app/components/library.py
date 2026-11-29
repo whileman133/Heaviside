@@ -492,6 +492,54 @@ def rotated_chip_numbers(comp: "Component") -> bool:
     return has_chip_pin_numbers(comp.kind) and comp.variants.get("rotated_numbers", False)
 
 
+def separate_node_label(comp: "Component") -> bool:
+    """Whether a node's text is emitted as its own upright label node instead of
+    inline in the symbol's ``{…}``.
+
+    Inline text is the CircuiTikZ default and keeps upright, unmirrored drawings
+    byte-identical, so it is used whenever it reads correctly. A separate label is
+    needed when the node is mirrored or rotated (inline text would mirror or turn
+    with it; a chip instead counter-rotates its inline text with ``\\rotatebox``)
+    and for the terminal kinds whose label anchor and position are user-selectable."""
+    from app.components.model import POSITIONABLE_LABEL_KINDS
+    if comp.mirror or comp.mirror_v or comp.kind in POSITIONABLE_LABEL_KINDS:
+        return True
+    return comp.rotation % 360 != 0 and not has_chip_pin_numbers(comp.kind)
+
+
+#: Below this distance (GU) from the node centre, a text anchor counts as central.
+_CENTRAL_TEXT_ANCHOR = 0.05
+
+
+def node_label_anchor(comp: "Component") -> str:
+    """The compass anchor of a node's separate label (see :func:`separate_node_label`).
+
+    Terminal kinds use the user's choice and chips centre their label. Any other
+    node keeps its label on the side away from the symbol: the anchor opposite the
+    direction from the node centre to its (transformed) text anchor, so a mirrored
+    transistor's label extends left (``east``) where the upright inline text extends
+    right, a transistor rotated 90° hangs its label below (``north``), and a supply
+    rail's sits centred above (``south``)."""
+    from app.components.model import POSITIONABLE_LABEL_KINDS
+    from app.components.registry import REGISTRY
+    from app.schematic.model import rotate_vector
+
+    if comp.kind in POSITIONABLE_LABEL_KINDS:
+        return comp.label_anchor
+    if has_chip_pin_numbers(comp.kind):
+        return "center"
+    defn = REGISTRY.get(comp.kind)
+    tx, ty = defn.text_anchor if defn is not None else (0.0, 0.0)
+    dx, dy = rotate_vector(tx, ty, comp.rotation)   # canvas frame, +y down
+    if comp.mirror:
+        dx = -dx
+    if max(abs(dx), abs(dy)) < _CENTRAL_TEXT_ANCHOR:
+        return "center"
+    if abs(dx) >= abs(dy):
+        return "west" if dx > 0 else "east"
+    return "south" if dy < 0 else "north"
+
+
 def text_unflip_category(kind: str, *, rotated_numbers: bool = False) -> str | None:
     """``"upright"`` / ``"body"`` for a kind in :data:`TEXT_UNFLIP`, else ``None``."""
     from app.components.registry import REGISTRY

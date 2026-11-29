@@ -73,10 +73,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Diode appearance controls.** The stroke TVS diode and the standard, empty,
   and stroke IGCT variants offer independent **Line color** and **Fill**.
   The full IGCT offers **Line color** only.
-- **Circuit node labels stay upright and centered.** Non-chip labels export as
-  separate text nodes centered at the symbol's `.text` anchor. Mirrored chips
-  also use centered external labels. Other chip labels counter-rotate inline.
-  The canvas follows the same alignment.
+- **Rotated and mirrored node labels stay upright.** A rotated or mirrored
+  node's label exports as a separate upright text node at the symbol's `.text`
+  anchor, on the side away from the symbol, instead of turning or mirroring
+  with it. Upright, unmirrored nodes keep their inline label, so existing
+  drawings are unchanged. Mirrored chips use a centred external label; other
+  chip labels counter-rotate inline. The canvas follows the same alignment.
 
 ### Known limitations
 
