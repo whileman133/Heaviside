@@ -945,6 +945,24 @@ class SchematicScene(QGraphicsScene):
                 )
         return merge_cmds
 
+    def edit_label_placement(self, component_id: str, field: str, value: str) -> None:
+        from app.canvas.commands import EditComponentSettingCommand
+        from app.components.model import LABEL_DIRECTIONS, POSITIONABLE_LABEL_KINDS
+
+        comp = self._component_by_id(component_id)
+        if (comp is not None and comp.kind in POSITIONABLE_LABEL_KINDS
+                and field in ("label_anchor", "label_position") and value in LABEL_DIRECTIONS
+                and getattr(comp, field) != value):
+            self._push(EditComponentSettingCommand(comp, field, value))
+
+    def edit_arc(self, component_id: str, field: str, value: float | str) -> None:
+        from app.canvas.commands import EditComponentSettingCommand
+        from app.components.model import ARC_FIELDS, ArcComponent
+
+        comp = self._component_by_id(component_id)
+        if isinstance(comp, ArcComponent) and field in ARC_FIELDS and getattr(comp, field) != value:
+            self._push(EditComponentSettingCommand(comp, field, value))
+
     def edit_component_options(self, component_id: str, new_options: str) -> None:
         """Replace the options string of a component via an undoable EditCommand.
 
@@ -1160,6 +1178,14 @@ class SchematicScene(QGraphicsScene):
             new_mirror = not new_mirror
         self._push(MirrorCommand(component_id, new_mirror))
 
+    def invert_component(self, component_id: str, enabled: bool) -> None:
+        from app.canvas.commands import InvertCommand
+        from app.components.library import supports_invert
+
+        comp = self._component_by_id(component_id)
+        if comp is not None and comp.invert != enabled and supports_invert(comp):
+            self._push(InvertCommand(component_id, enabled, comp.invert))
+
     def mirror_component_vertical(self, component_id: str, on: bool) -> None:
         """Set the user's **vertical** mirror (undoable MirrorVerticalCommand): the
         component flips top-to-bottom about its position, e.g. an op amp's +/−
@@ -1171,7 +1197,20 @@ class SchematicScene(QGraphicsScene):
 
     def set_component_variant(self, component_id: str, name: str, value: bool) -> None:
         """Toggle a named boolean variant on a component (undoable, generic)."""
-        self._push(SetVariantCommand(component_id, name, value))
+        from app.components.library import load_library
+
+        comp = self._component_by_id(component_id)
+        if comp is not None and "accessories" in load_library().get(comp.kind, {}):
+            self.set_component_accessories(component_id, {name: value})
+        else:
+            self._push(SetVariantCommand(component_id, name, value))
+
+    def set_component_accessories(self, component_id: str, values: dict[str, bool]) -> None:
+        from app.canvas.commands import SetAccessoriesCommand
+
+        comp = self._component_by_id(component_id)
+        if comp is not None and any(comp.variants.get(name, False) != on for name, on in values.items()):
+            self._push(SetAccessoriesCommand(comp, values))
 
     def set_component_param(self, component_id: str, name: str, value: int) -> None:
         """Set a named integer parameter on a component (undoable, generic)."""

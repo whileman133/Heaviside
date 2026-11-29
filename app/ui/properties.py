@@ -38,7 +38,8 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QRegularExpression, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtGui import QRegularExpressionValidator
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -64,8 +65,15 @@ from app.canvas.scene import SchematicScene
 from app.codegen.circuitikz import is_node_style, is_single_terminal_node
 from app.components.style import split_top_level
 from app.ui import theme
+from app.components.library import supports_invert
 from app.components.shapes import style_capabilities
 from app.components.model import (
+    ARC_ARROW_STYLES,
+    LABEL_DIRECTIONS,
+    POSITIONABLE_LABEL_KINDS,
+    SEVEN_SEGMENT_DOTS,
+    SEVEN_SEGMENT_VALUES,
+    ArcComponent,
     BipoleComponent,
     CircleComponent,
     DrawingComponent,
@@ -432,7 +440,7 @@ def _make_line_edit_combo_row(
 
 def _make_double_spin_row(
     label: str, lo: float, hi: float, step: float, decimals: int,
-    default: float, on_change: Callable[[float], None],
+    default: float, on_change: Callable[[float], None] | None = None,
 ) -> tuple[QHBoxLayout, QDoubleSpinBox]:
     """Build a ``label: [double spinbox]`` row."""
     row = QHBoxLayout()
@@ -443,7 +451,8 @@ def _make_double_spin_row(
     spin.setSingleStep(step)
     spin.setDecimals(decimals)
     spin.setValue(default)
-    spin.valueChanged.connect(on_change)
+    if on_change is not None:
+        spin.valueChanged.connect(on_change)
     row.addWidget(spin, 1)
     return row, spin
 
@@ -802,7 +811,30 @@ class OptionsSection(InspectorSection):
         self._apply("Options", lambda s, cid: s.edit_component_options(cid, text))
 
 
-class NodeTextSection(InspectorSection):
+class LabelTextSection(InspectorSection):
+    def _build_placement(self) -> None:
+        directions = list(LABEL_DIRECTIONS)
+        self._placement = {}
+        for field, label in (("label_anchor", "Anchor"), ("label_position", "Position")):
+            def change(index, name=field, undo_label=label):
+                if index >= 0:
+                    self._apply(undo_label, lambda scene, cid:
+                                scene.edit_label_placement(cid, name, directions[index]))
+
+            row, combo = _make_combo_row(label, [direction.title() for direction in directions], change)
+            self._placement[field] = row, combo
+            self.body.addLayout(row)
+
+    def _load_placement(self, comp: Component) -> None:
+        enabled = comp.kind in POSITIONABLE_LABEL_KINDS
+        for field, (row, combo) in self._placement.items():
+            _set_row_visible(row, enabled)
+            if enabled:
+                with QSignalBlocker(combo):
+                    combo.setCurrentText(getattr(comp, field).title())
+
+
+class NodeTextSection(LabelTextSection):
     """Node text — the ``{…}`` slot of a node-style component (e.g. a transistor's
     ``$Q_1$`` or a power rail's ``$V_{cc}$``). Distinct from the node[…] options
     bracket (OptionsSection)."""
@@ -814,6 +846,7 @@ class NodeTextSection(InspectorSection):
         self._field.setPlaceholderText("e.g. $Q_1$")
         self._field.textChanged.connect(lambda _t: self._timer.start())
         self.body.addWidget(self._field)
+        self._build_placement()
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -826,6 +859,7 @@ class NodeTextSection(InspectorSection):
         return not isinstance(comp, DrawingComponent) and is_node_style(comp.kind)
 
     def _load(self, comp: Component) -> None:
+        self._load_placement(comp)
         # Same focus guard as OptionsSection: don't clobber in-progress typing.
         if not self._field.hasFocus():
             self._field.blockSignals(True)
@@ -966,7 +1000,7 @@ class PathLengthSection(InspectorSection):
                     lambda s, cid: s.set_component_length(cid, self._length.value()))
 
 
-class TextContentSection(InspectorSection):
+class TextContentSection(LabelTextSection):
     """Text content (stored in ``options``) for text_node and rect."""
 
     title = "Text content"
@@ -976,6 +1010,7 @@ class TextContentSection(InspectorSection):
         self._field.setPlaceholderText("Your text here")
         self._field.textChanged.connect(lambda _t: self._timer.start())
         self.body.addWidget(self._field)
+        self._build_placement()
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -986,6 +1021,7 @@ class TextContentSection(InspectorSection):
         return isinstance(comp, (TextNodeComponent, RectComponent, CircleComponent))
 
     def _load(self, comp: Component) -> None:
+        self._load_placement(comp)
         # Same focus guard as OptionsSection: don't clobber in-progress typing.
         if not self._field.hasFocus():
             self._field.blockSignals(True)
@@ -1046,6 +1082,79 @@ class BipoleLabelSection(InspectorSection):
         self._apply("Label", lambda s, cid: s.edit_component_options(cid, options))
 
 
+class SevenSegmentSection(InspectorSection):
+    title = "Seven segment"
+
+    def applies_to(self, comp: Component) -> bool:
+        return comp.kind == "bare7seg"
+
+    def _build(self) -> None:
+        self._checks = {}
+        self._controls = {}
+        for name, label in (("seven_box", "Box"), ("seven_dot", "Dot"),
+                            ("seven_val", "Val"), ("seven_bits", "Bits")):
+            row = QHBoxLayout()
+            check = QCheckBox(label)
+            check.toggled.connect(lambda enabled, key=name: self._toggle(key, enabled))
+            self._checks[name] = check
+            row.addWidget(check)
+            if name in {"seven_dot", "seven_val"}:
+                control = QComboBox()
+                choices = (tuple(dot.title() for dot in SEVEN_SEGMENT_DOTS)
+                           if name == "seven_dot" else SEVEN_SEGMENT_VALUES)
+                control.addItems(choices)
+                control.currentIndexChanged.connect(lambda index, key=name: self._set_value(key, index))
+            elif name == "seven_bits":
+                control = QLineEdit()
+                control.setValidator(QRegularExpressionValidator(QRegularExpression("[01]{7}"), control))
+                control.setMaxLength(7)
+                control.setToolTip("Seven binary digits in segment order a–g")
+                control.editingFinished.connect(self._commit_bits)
+            else:
+                control = None
+            if control is not None:
+                self._controls[name] = control
+                row.addWidget(control, 1)
+            self.body.addLayout(row)
+
+    def _load(self, comp: Component) -> None:
+        for name, check in self._checks.items():
+            enabled = comp.variants.get(name, False)
+            with QSignalBlocker(check):
+                check.setChecked(enabled)
+            control = self._controls.get(name)
+            if control is not None:
+                control.setEnabled(enabled)
+                value = comp.params.get(name, 0)
+                with QSignalBlocker(control):
+                    if isinstance(control, QComboBox):
+                        control.setCurrentIndex(max(0, min(value, control.count() - 1)))
+                    elif not control.hasFocus() or not control.isModified():
+                        control.setText(f"{max(0, min(value, 127)):07b}")
+
+    def _toggle(self, name: str, enabled: bool) -> None:
+        values = {name: enabled}
+        if enabled and name in {"seven_val", "seven_bits"}:
+            other = "seven_bits" if name == "seven_val" else "seven_val"
+            values[other] = False
+        self._apply(self.title, lambda scene, cid: scene.set_component_accessories(cid, values))
+        if target := self._target():
+            scene, cid = target
+            comp = next((c for c in scene.schematic.components if c.id == cid), None)
+            if comp is not None:
+                self._load(comp)
+
+    def _set_value(self, name: str, value: int) -> None:
+        if value >= 0:
+            self._apply(self.title, lambda scene, cid: scene.set_component_param(cid, name, value))
+
+    def _commit_bits(self) -> None:
+        field = self._controls["seven_bits"]
+        if field.hasAcceptableInput() and field.isModified():
+            field.setModified(False)
+            self._set_value("seven_bits", int(field.text(), 2))
+
+
 class VariantSection(InspectorSection):
     """A checkbox per boolean variant the component's *kind* declares.
 
@@ -1058,13 +1167,14 @@ class VariantSection(InspectorSection):
 
     def _build(self) -> None:
         self._checks: dict[str, "QCheckBox"] = {}
+        self._accessory_rows: list[QWidget] = []
         self._container = QVBoxLayout()
         self._container.setSpacing(6)
         self.body.addLayout(self._container)
 
     def applies_to(self, comp: Component) -> bool:
         from app.components import library
-        return bool(library.variant_specs(comp.kind))
+        return library.has_chip_pin_numbers(comp.kind) or bool(library.variant_specs(comp.kind))
 
     def _load(self, comp: Component) -> None:
         from app.components import library
@@ -1072,13 +1182,48 @@ class VariantSection(InspectorSection):
             cb.setParent(None)
             cb.deleteLater()
         self._checks.clear()
+        for widget in self._accessory_rows:
+            widget.setParent(None)
+            widget.deleteLater()
+        self._accessory_rows.clear()
+        grouped = set()
+        for group in library.accessory_groups(comp.kind):
+            choices = group["choices"]
+            names = {name for choice in choices for name in choice["options"]}
+            grouped.update(names)
+            row, combo = _make_combo_row(
+                group["label"], [choice["label"] for choice in choices],
+                lambda index, cs=choices, ns=names: self._pick_accessory(index, cs, ns),
+            )
+            combo.blockSignals(True)
+            combo.setCurrentIndex(choices.index(library.selected_accessory_choice(group, comp.variants)))
+            combo.blockSignals(False)
+            widget = QWidget()
+            row.setContentsMargins(0, 0, 0, 0)
+            widget.setLayout(row)
+            self._container.addWidget(widget)
+            self._accessory_rows.append(widget)
+        if library.has_chip_pin_numbers(comp.kind):
+            cb = QCheckBox("Straight numbers")
+            cb.setChecked(not library.rotated_chip_numbers(comp))
+            cb.toggled.connect(lambda checked: self._on_changed("rotated_numbers", not checked))
+            self._container.addWidget(cb)
+            self._checks["straight_numbers"] = cb
         for v in library.variant_specs(comp.kind):
             name = v["name"]
+            if name in grouped:
+                continue
             cb = QCheckBox(v.get("label") or name.replace("_", " ").capitalize())
             cb.setChecked(bool(comp.variants.get(name)))
             cb.stateChanged.connect(lambda state, n=name: self._on_changed(n, state))
             self._container.addWidget(cb)
             self._checks[name] = cb
+
+    def _pick_accessory(self, index: int, choices: list[dict], names: set[str]) -> None:
+        if 0 <= index < len(choices):
+            selected = choices[index]["options"]
+            values = {name: name in selected for name in names}
+            self._apply("Accessory", lambda s, cid: s.set_component_accessories(cid, values))
 
     def _on_changed(self, name: str, state: int) -> None:
         on = bool(state)
@@ -1113,12 +1258,18 @@ class ParamSection(InspectorSection):
             self._teardown()
             return
         values = library.param_values(comp)
+        if library.supports_inner_inputs(comp.kind):
+            specs = [*specs, {"name": "inner_inputs", "min": 0, "max": values["inputs"]}]
+            values["inner_inputs"] = library.inner_input_count(comp)
         # Same kind: just refresh the values.  Rebuilding on every re-bind (which
         # happens after each spinner step, via the SetParamCommand) would leak
         # duplicate labels/spinboxes each time.
         if self._kind == comp.kind and self._spins:
-            for name, spin in self._spins.items():
+            for spec in specs:
+                name = spec["name"]
+                spin = self._spins[name]
                 spin.blockSignals(True)
+                spin.setMaximum(spec["max"])
                 spin.setValue(values[name])
                 spin.blockSignals(False)
             return
@@ -1129,11 +1280,17 @@ class ParamSection(InspectorSection):
             row_w = QWidget()
             row = QHBoxLayout(row_w)
             row.setContentsMargins(0, 0, 0, 0)
-            row.addWidget(QLabel(name.capitalize()))
+            label = name.replace("_", " ").capitalize()
+            if name == "inputs" and library.is_logic_gate(comp.kind):
+                label = "Number inputs"
+            row.addWidget(QLabel(label))
             spin = QSpinBox()
             spin.setRange(int(spec["min"]), int(spec["max"]))
             spin.setSingleStep(int(spec.get("step", 1)))   # even-only DIP, ×4 QFP, …
             spin.setValue(values[name])
+            if name == "inner_inputs":
+                spin.setSpecialValueText("All")
+                spin.setToolTip("Inputs on the gate body. The rest sit on the input rack.")
             spin.valueChanged.connect(lambda v, nm=name: self._on_changed(nm, v))
             row.addWidget(spin)
             self._container.addWidget(row_w)
@@ -1150,14 +1307,14 @@ class ParamSection(InspectorSection):
 
     def _on_changed(self, name: str, value: int) -> None:
         from app.components import library
-        spec = next(s for s in library.param_specs(self._kind) if s["name"] == name)
-        n = library._clamp_param(spec, value)   # snap typed values to the step grid
+        spec = next((s for s in library.param_specs(self._kind) if s["name"] == name), None)
+        n = library._clamp_param(spec, value) if spec else value   # snap typed values to the step grid
         if n != value and name in self._spins:
             spin = self._spins[name]
             spin.blockSignals(True)
             spin.setValue(n)
             spin.blockSignals(False)
-        self._apply(name.capitalize(),
+        self._apply(name.replace("_", " ").capitalize(),
                     lambda s, cid: s.set_component_param(cid, name, n))
 
 
@@ -1192,6 +1349,40 @@ class FontSection(InspectorSection):
         self._apply("Font style", lambda s, cid: s.set_font_style(cid, bold, italic, family))
 
 
+class ArcSection(InspectorSection):
+    title = "Arc"
+
+    def _build(self) -> None:
+        self._numbers = {}
+        for field, label, low, high, step, decimals in (
+            ("start_angle", "Start angle", -3600, 3600, 5, 2),
+            ("end_angle", "End angle", -3600, 3600, 5, 2),
+            ("radius", "Radius", 0.001, 500, 0.05, 3),
+        ):
+            row, spin = _make_double_spin_row(
+                label, low, high, step, decimals, getattr(ArcComponent, field),
+            )
+            spin.editingFinished.connect(lambda f=field, widget=spin: self._edit(f, widget.value()))
+            self.body.addLayout(row)
+            self._numbers[field] = spin
+        row, self._arrow = _make_combo_row(
+            "Arrow style", list(ARC_ARROW_STYLES),
+            lambda index: self._edit("arrow_style", ARC_ARROW_STYLES[index]),
+        )
+        self.body.addLayout(row)
+
+    def applies_to(self, comp: Component) -> bool:
+        return isinstance(comp, ArcComponent)
+
+    def _load(self, comp: ArcComponent) -> None:
+        for field, spin in self._numbers.items():
+            spin.setValue(getattr(comp, field))
+        _set_combo(self._arrow, comp.arrow_style)
+
+    def _edit(self, field: str, value: float | str) -> None:
+        self._apply("Edit arc", lambda scene, cid: scene.edit_arc(cid, field, value))
+
+
 class FillBorderSection(InspectorSection):
     """Edit the appearance fields supported by the selected components."""
 
@@ -1219,8 +1410,12 @@ class FillBorderSection(InspectorSection):
         self._timer.setInterval(_DEBOUNCE_MS)
         self._timer.timeout.connect(self._commit)
 
-    def applies_to(self, comp: Component) -> bool:
-        return any(style_capabilities(comp))
+    def applies_to(self, comp: Component, scene: SchematicScene | None = None) -> bool:
+        return any(self._capabilities(comp, scene))
+
+    @staticmethod
+    def _capabilities(comp: Component, scene: SchematicScene | None):
+        return style_capabilities(comp, scene.schematic.symbol_style if scene else None)
 
     def _bound(self, representative: Component) -> list[Component]:
         comps = [representative]
@@ -1233,7 +1428,7 @@ class FillBorderSection(InspectorSection):
         return comps
 
     def _load(self, comp: Component) -> None:
-        comps = [(c, style_capabilities(c)) for c in self._bound(comp)]
+        comps = [(c, self._capabilities(c, self._scene)) for c in self._bound(comp)]
         fields = (
             ("line_style", self._ls_row),
             ("line_color", self._lc_row),
@@ -1264,7 +1459,7 @@ class FillBorderSection(InspectorSection):
                 return
             setters = (scene.set_line_style, scene.set_line_color, scene.set_fill_color)
             for setter, value, supported, edited in zip(
-                setters, values, style_capabilities(comp), changed,
+                setters, values, self._capabilities(comp, scene), changed,
             ):
                 if supported and edited:
                     setter(cid, value)
@@ -1653,7 +1848,7 @@ class WireStyleSection(InspectorSection):
 
 
 class TransformSection(InspectorSection):
-    """Rotation buttons + horizontal and vertical mirror checkboxes.
+    """Rotation buttons and controls for inversion and mirroring.
 
     Rotation applies to everything except rect (whose rotation is a codegen
     no-op).  Mirror is only meaningful for path-emitted circuit components and
@@ -1666,6 +1861,11 @@ class TransformSection(InspectorSection):
     def _build(self) -> None:
         rot_row, self._rot_buttons = _make_rotation_row(self, self._on_rotate)
         self.body.addLayout(rot_row)
+
+        self._invert_cb = QCheckBox("Invert")
+        self._invert_cb.setToolTip("Reverse the symbol along its path while keeping its endpoints in place.")
+        self._invert_cb.toggled.connect(self._on_invert)
+        self.body.addWidget(self._invert_cb)
 
         self._mirror_cb = QCheckBox("Mirror (horizontal)")
         self._mirror_cb.stateChanged.connect(self._on_mirror)
@@ -1691,6 +1891,11 @@ class TransformSection(InspectorSection):
             btn.setChecked(angle == (comp.rotation - (180 if comp.mirror_v else 0)) % 360)
             btn.blockSignals(False)
 
+        self._invert_cb.setVisible(supports_invert(comp))
+        self._invert_cb.blockSignals(True)
+        self._invert_cb.setChecked(comp.invert)
+        self._invert_cb.blockSignals(False)
+
         if self._mirror_applies(comp):
             self._mirror_cb.show()
             self._mirror_cb.blockSignals(True)
@@ -1703,6 +1908,9 @@ class TransformSection(InspectorSection):
         else:
             self._mirror_cb.hide()
             self._mirror_v_cb.hide()
+
+    def _on_invert(self, enabled: bool) -> None:
+        self._apply("Invert", lambda s, cid: s.invert_component(cid, enabled))
 
     def _on_rotate(self, angle: int) -> None:
         self._apply("Rotate", lambda s, cid: s.rotate_component(cid, angle))
@@ -1841,8 +2049,7 @@ class DocumentPropertiesPanel(QWidget):
         body.addLayout(form)
 
         # --- Symbol style ---------------------------------------------------
-        # Switches a whole CircuiTikZ family at once (american/european resistors,
-        # cute/american/european inductors). The library carries the per-style
+        # Switches a whole CircuiTikZ family at once (cute/american/european inductors). The library carries the per-style
         # geometry on a style axis per family.
         from app.components import library as _lib
         self._style_combos: dict[str, QComboBox] = {}
@@ -2089,8 +2296,10 @@ class PropertiesPanel(QWidget):
             TextContentSection(),
             BipoleLabelSection(),
             VariantSection(),
+            SevenSegmentSection(),
             ParamSection(),
             FontSection(),
+            ArcSection(),
             FillBorderSection(),
             WireConnectionsSection(),
             StrokeWidthSection(),
@@ -2158,7 +2367,9 @@ class PropertiesPanel(QWidget):
 
         first_visible = True
         for sec in self._sections:
-            if sec.applies_to(comp):
+            applies = (sec.applies_to(comp, self._scene) if isinstance(sec, FillBorderSection)
+                       else sec.applies_to(comp))
+            if applies:
                 sec.bind(comp, self._scene)
                 sec.set_top_separator_visible(not first_visible)
                 first_visible = False
@@ -2197,10 +2408,10 @@ class PropertiesPanel(QWidget):
         same_kind = len(kinds) == 1
 
         def applicable(sec: InspectorSection) -> bool:
+            if isinstance(sec, FillBorderSection):
+                return any(sec.applies_to(c, self._scene) for c in comps)
             if same_kind:
                 return sec.applies_to(comps[0])
-            if isinstance(sec, FillBorderSection):
-                return any(sec.applies_to(c) for c in comps)
             return sec.multi_kind_safe and all(sec.applies_to(c) for c in comps)
 
         # A mixed selection with no shared capability has nothing to edit.

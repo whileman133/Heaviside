@@ -45,7 +45,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 from PySide6.QtGui import QPainterPath, QTransform
@@ -275,8 +275,27 @@ def is_thick(stroke_width: float) -> bool:
     return stroke_width >= _THICK_THRESHOLD
 
 
+@lru_cache(maxsize=1024)
+def seven_segment_paths(kind: str, mask: str, *, filled: bool = False) -> tuple[SymbolPath, ...]:
+    """Light the requested segments in the native all-off display geometry."""
+    paths = list(symbol_paths(kind, filled=filled))
+    # CircuiTikZ draws any box or background first. The first gray stroke
+    # starts the seven segments in a–g order, before the decimal point.
+    start = next(i for i, path in enumerate(paths) if path.stroke_color == "#e6e6e6")
+    for i, bit in enumerate(mask):
+        if bit == "1":
+            index = start + 3 * i
+            line, first, last = paths[index:index + 3]
+            paths[index:index + 3] = (
+                replace(line, stroke_color="#f00"),
+                replace(first, fill_color="#f00"),
+                replace(last, fill_color="#f00"),
+            )
+    return tuple(paths)
+
+
 @lru_cache(maxsize=None)
-def symbol_paths(kind: str) -> tuple[SymbolPath, ...]:
+def symbol_paths(kind: str, *, filled: bool = False) -> tuple[SymbolPath, ...]:
     """
     Return the painter paths for *kind*, transformed into local pixel space.
 
@@ -303,17 +322,19 @@ def symbol_paths(kind: str) -> tuple[SymbolPath, ...]:
     xform = _local_transform()
 
     out: list[SymbolPath] = []
-    for p in entry["paths"]:
+    if filled and "filled_paths" not in entry:
+        return symbol_paths(kind)
+    for p in entry["filled_paths" if filled else "paths"]:
         local = xform.map(parse_path(p["d"]))
         # A bare path (default/solid fill) is a filled body; only an explicit
         # ``fill='none'`` is stroked-only. A *white* fill (e.g. ocirc's open interior)
         # is filled with the paper colour so it reads as hollow, not an ink disc.
         fill = p.get("fill", "none").lower()
-        filled = fill != "none"
+        has_fill = fill != "none"
         fill_bg = fill in ("#fff", "#ffffff", "white")
         clip = xform.map(parse_path(p["clip"])) if p.get("clip") else None
         out.append(SymbolPath(path=local, stroke_width=float(p["stroke_width"]),
-                              filled=filled, fill_bg=fill_bg, clip=clip,
+                              filled=has_fill, fill_bg=fill_bg, clip=clip,
                               stroke_color=p.get("stroke", ""),
                               fill_color=p.get("fill", ""),
                               dash=tuple(p.get("dash", ()))))

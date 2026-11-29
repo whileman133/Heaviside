@@ -361,6 +361,34 @@ def test_view_zoom(scene: SchematicScene):
     assert abs(view.zoom - z0) < 1e-9
 
 
+def test_wheel_modifiers_pan_on_requested_axis_without_zoom(scene: SchematicScene):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QWheelEvent
+
+    view = SchematicView(scene)
+    view.resize(640, 480)
+    view.centerOn(0, 0)
+    hbar, vbar = view.horizontalScrollBar(), view.verticalScrollBar()
+    h0, v0, z0 = hbar.value(), vbar.value(), view.zoom
+
+    def scroll(modifiers, angle, pixels=QPoint()):
+        event = QWheelEvent(QPointF(320, 240), QPointF(320, 240), pixels, angle,
+                            Qt.NoButton, modifiers, Qt.ScrollPhase.NoScrollPhase, False)
+        view.wheelEvent(event)
+        assert event.isAccepted()
+
+    scroll(Qt.ShiftModifier, QPoint(0, 120))
+    assert hbar.value() == h0 and vbar.value() < v0
+    v1 = vbar.value()
+
+    scroll(Qt.ControlModifier, QPoint(), QPoint(0, -20))
+    assert hbar.value() == h0 + 20 and vbar.value() == v1
+    assert view.zoom == z0
+
+    scroll(Qt.NoModifier, QPoint(0, 120))
+    assert view.zoom > z0
+
+
 def test_view_fit_empty(scene: SchematicScene):
     view = SchematicView(scene)
     # Fit with no items should not raise and resets to a sane zoom.
@@ -1202,6 +1230,32 @@ def test_node_text_anchor_uses_measured_offset(scene: SchematicScene):
     assert abs(anchor.x() - ax * GRID_PX) < 1e-6
     assert abs(anchor.y() - ay * GRID_PX) < 1e-6
     assert ax > 0.0                                        # transistor: east of origin
+
+
+@pytest.mark.parametrize(("mirror", "side"), [(False, 1), (True, -1)])
+def test_node_text_label_extends_away_from_the_body(scene: SchematicScene, mirror, side):
+    """The canvas label sits on the same side of the text anchor as the export:
+    right of it for an upright transistor (inline, west-anchored), left of it for a
+    mirrored one (separate label, ``anchor=east``)."""
+    comp = scene.place_component("npn", (3.0, 3.0))
+    if mirror:
+        scene.mirror_component(comp.id, True)
+    scene.edit_component_node_text(comp.id, "$Q_{101}$")
+    item = scene._comp_items[comp.id]
+    label = item._node_text_item
+    # The label's math renders asynchronously; wait for it to arrive.
+    from PySide6.QtCore import QCoreApplication, QElapsedTimer
+    timer = QElapsedTimer()
+    timer.start()
+    while label._path is None and timer.elapsed() < 20000:
+        QCoreApplication.processEvents()
+    assert label._path is not None
+    anchor_x = item.mapToScene(item.transform().inverted()[0].map(
+        item._node_text_anchor_rel())).x()
+    rect = label.mapRectToScene(label._scaled_rect())
+    assert rect.width() > 0
+    centre_offset = rect.center().x() - anchor_x
+    assert centre_offset * side > rect.width() / 4
 
 
 def test_node_text_inline_editor_commits_separately_from_options(scene: SchematicScene):
