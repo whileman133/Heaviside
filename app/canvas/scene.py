@@ -946,13 +946,38 @@ class SchematicScene(QGraphicsScene):
         return merge_cmds
 
     def edit_label_placement(self, component_id: str, field: str, value: str) -> None:
-        from app.canvas.commands import EditComponentSettingCommand
         from app.components.model import LABEL_DIRECTIONS, POSITIONABLE_LABEL_KINDS
 
         comp = self._component_by_id(component_id)
-        if (comp is not None and comp.kind in POSITIONABLE_LABEL_KINDS
-                and field in ("label_anchor", "label_position") and value in LABEL_DIRECTIONS
-                and getattr(comp, field) != value):
+        if comp is None or comp.kind not in POSITIONABLE_LABEL_KINDS:
+            return
+        if field in ("label_anchor", "label_position") and (
+            value in LABEL_DIRECTIONS or (field == "label_anchor" and value == "auto")
+        ):
+            self.edit_label_setting(component_id, field, value)
+
+    def edit_label_setting(self, component_id: str, field: str, value: str | float) -> None:
+        from app.canvas.commands import EditComponentSettingCommand
+        from app.components.model import LABEL_DIRECTIONS, POSITIONABLE_LABEL_KINDS, RectComponent
+
+        comp = self._component_by_id(component_id)
+        if comp is None:
+            return
+        allowed = {
+            "label_color": isinstance(value, str),
+            "label_anchor": comp.kind in POSITIONABLE_LABEL_KINDS
+                            and (value == "auto" or value in LABEL_DIRECTIONS),
+            "label_position": comp.kind in POSITIONABLE_LABEL_KINDS and value in LABEL_DIRECTIONS,
+            "label_gap": comp.kind in POSITIONABLE_LABEL_KINDS
+                         and isinstance(value, (int, float)) and 0 <= value <= 100,
+            "rect_text": isinstance(comp, RectComponent) and isinstance(value, str),
+            "rect_text_color": isinstance(comp, RectComponent) and isinstance(value, str),
+            "rect_text_anchor": isinstance(comp, RectComponent) and value in LABEL_DIRECTIONS,
+            "rect_text_align": isinstance(comp, RectComponent) and value in ("left", "center", "right"),
+            "fill_opacity": isinstance(comp, RectComponent)
+                            and isinstance(value, (int, float)) and 0 <= value <= 1,
+        }
+        if allowed.get(field) and getattr(comp, field) != value:
             self._push(EditComponentSettingCommand(comp, field, value))
 
     def edit_arc(self, component_id: str, field: str, value: float | str) -> None:

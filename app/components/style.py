@@ -216,3 +216,33 @@ def compose_style_options(
     if fill_color:
         parts.append(f"fill={fill_color}")
     return ", ".join(parts)
+
+
+def color_label(text: str, color: str) -> str:
+    """Apply a picker colour to visible LaTeX text."""
+    if not text or not color:
+        return text
+    rgb = parse_tikz_rgb_color(color)
+    if rgb is not None:
+        color_group = tikz_rgb_color(*rgb)
+    elif re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]*(?:![0-9]+(?:![a-zA-Z][a-zA-Z0-9]*)?)*", color):
+        color_group = "{" + color + "}"
+    else:
+        return text
+    return rf"\textcolor{color_group}{{{text}}}"
+
+
+def color_path_labels(options: str, color: str) -> str:
+    if not color:
+        return options
+    result = []
+    for option in split_top_level(options):
+        key, eq, value = option.partition("=")
+        key, value = key.strip(), value.strip()
+        if eq and value and key.rstrip("^_<>") in {"l", "v", "i", "a", "t", "f"}:
+            if _is_single_brace_group(value):
+                value = value[1:-1]
+            result.append(f"{key}={{{color_label(value, color)}}}")
+        elif option.strip():
+            result.append(option.strip())
+    return ", ".join(result)
