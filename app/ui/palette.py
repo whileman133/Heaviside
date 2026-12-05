@@ -48,6 +48,7 @@ from app.canvas.items import ITEM_CLASSES, ComponentItem
 from app.canvas.scene import SchematicScene
 from app.components.custom import CUSTOM_CATEGORY, is_custom_kind  # noqa: F401 (re-export)
 from app.components.registry import REGISTRY
+from app.schematic.component_library import Library, LibraryEntry, list_entries
 from app.ui import theme
 
 # CUSTOM_CATEGORY (the always-present palette category for user-defined components,
@@ -227,6 +228,41 @@ def _thumbnail(kind: str) -> QPixmap:
     return _thumb_cache[key]
 
 
+def _library_thumbnail(entry: LibraryEntry) -> QPixmap:
+    """A thumbnail for a library component, rendered from the file's own definition.
+
+    The definition is registered for the duration of the render only, under a
+    private kind, so it never shadows (or is shadowed by) a project component with
+    the same name. Cached per file and modification time."""
+    try:
+        stamp = entry.path.stat().st_mtime_ns
+    except OSError:
+        stamp = 0
+    key = (f"library:{entry.path}:{stamp}", "")
+    if key in _thumb_cache:
+        return _thumb_cache[key]
+    from dataclasses import replace
+    from app.canvas import svgsym
+    from app.components.custom import KIND_PREFIX, spec_to_component_def
+    from app.components.library import geometry_key
+
+    kind = KIND_PREFIX + "\x00library thumbnail"
+    gkey = geometry_key(kind)
+    try:
+        REGISTRY[kind] = spec_to_component_def(replace(entry.spec, name=kind))
+        svgsym.set_runtime_geometry(gkey, entry.spec.geometry)
+        svgsym.symbol_paths.cache_clear()
+        _thumb_cache[key] = _render_thumbnail(kind)
+    except Exception:  # noqa: BLE001 - never let a bad file break the panel
+        _thumb_cache[key] = QPixmap(_THUMB_SIZE, _THUMB_SIZE)
+        _thumb_cache[key].fill(QColor(0, 0, 0, 0))
+    finally:
+        REGISTRY.pop(kind, None)
+        svgsym._RUNTIME_GEOMETRY.pop(gkey, None)
+        svgsym.symbol_paths.cache_clear()
+    return _thumb_cache[key]
+
+
 def _category_rep(category: str, kinds: list[str]) -> str | None:
     """The component kind whose symbol illustrates *category*: the first member of the
     category in manual order (the manual's lead component for the section), so every
@@ -386,16 +422,18 @@ class _ComponentTile(QToolButton):
     """Icon-only, clickable component tile; the name is a hover tooltip.
 
     A **custom** component tile (``edit``/``delete`` callbacks supplied) also offers
-    an Edit…/Delete right-click menu (§5.10)."""
+    an Edit…/Add to library/Remove from project right-click menu (§5.10);
+    ``library_menu(menu, kind)`` adds the library entries."""
 
     def __init__(self, kind: str, place,  # noqa: ANN001
                  parent: QWidget | None = None,
                  tile_size: int = _TILE_SIZE, thumb_size: int = _THUMB_SIZE,
-                 edit=None, delete=None) -> None:  # noqa: ANN001
+                 edit=None, delete=None, library_menu=None) -> None:  # noqa: ANN001
         super().__init__(parent)
         self._kind = kind
         self._edit = edit
         self._delete = delete
+        self._library_menu = library_menu
         defn = REGISTRY[kind]
         self.setIcon(QIcon(_thumbnail(kind)))
         self.setIconSize(QSize(thumb_size, thumb_size))
@@ -417,8 +455,44 @@ class _ComponentTile(QToolButton):
         menu = QMenu(self)
         if self._edit is not None:
             menu.addAction("Edit…", lambda: self._edit(self._kind))
+        if self._library_menu is not None:
+            self._library_menu(menu, self._kind)
         if self._delete is not None:
-            menu.addAction("Delete", lambda: self._delete(self._kind))
+            menu.addSeparator()
+            menu.addAction("Remove from Project", lambda: self._delete(self._kind))
+        if not menu.isEmpty():
+            menu.exec(self.mapToGlobal(pos))
+
+
+class _LibraryTile(QToolButton):
+    """A tile for a component stored in a library folder (§5.10). Clicking it
+    copies the definition into the project and starts placing it; the right-click
+    menu comes from ``populate(menu, entry)``."""
+
+    def __init__(self, entry: LibraryEntry, place, populate=None,  # noqa: ANN001
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.entry = entry
+        self._populate = populate
+        self.setIcon(QIcon(_library_thumbnail(entry)))
+        self.setIconSize(QSize(_THUMB_SIZE, _THUMB_SIZE))
+        self.setFixedSize(_TILE_SIZE, _TILE_SIZE)
+        self.setAutoRaise(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip(f"{entry.spec.display_name} (library: {entry.library.name})")
+        self.setStyleSheet(
+            "QToolButton { border: 1px solid transparent; border-radius: 6px; }"
+            "QToolButton:hover { background: %s; border-color: %s; }"
+            % (theme.HOVER, theme.HOVER_BORDER)
+        )
+        self.clicked.connect(lambda: place(entry))
+        if populate is not None:
+            self.setContextMenuPolicy(Qt.CustomContextMenu)
+            self.customContextMenuRequested.connect(self._show_menu)
+
+    def _show_menu(self, pos) -> None:  # noqa: ANN001
+        menu = QMenu(self)
+        self._populate(menu, self.entry)
         if not menu.isEmpty():
             menu.exec(self.mapToGlobal(pos))
 
@@ -701,17 +775,21 @@ class _CategoryCard(QFrame):
 
 
 def _grid(kinds: list[str], place, cols: int = _ITEM_COLS,  # noqa: ANN001
-          *, edit=None, delete=None, add=None) -> QWidget:  # noqa: ANN001
+          *, edit=None, delete=None, add=None, library_menu=None,  # noqa: ANN001
+          entries: list[LibraryEntry] = (), place_entry=None,  # noqa: ANN001
+          entry_menu=None) -> QWidget:  # noqa: ANN001
     """A grid of component tiles, *cols* per row, left-aligned.
 
-    Custom tiles get the Edit…/Delete context menu (``edit``/``delete``). When
+    Custom tiles get the Edit…/Add to Library/Remove from Project menu. When
     ``add`` is given, a trailing "+ New custom component" tile is appended (used in
-    the Custom category)."""
+    the Custom category). Library *entries* follow the kinds as library tiles."""
     host = QWidget()
     grid = QGridLayout(host)
     grid.setContentsMargins(0, 0, 0, 0)
     grid.setSpacing(2)
-    cells = [_ComponentTile(kind, place, edit=edit, delete=delete) for kind in kinds]
+    cells = [_ComponentTile(kind, place, edit=edit, delete=delete,
+                            library_menu=library_menu) for kind in kinds]
+    cells += [_LibraryTile(entry, place_entry, entry_menu) for entry in entries]
     if add is not None:
         cells.append(_AddTile(add))
     for i, cell in enumerate(cells):
@@ -731,7 +809,14 @@ class ComponentPalette(QWidget):
     #: Custom-component actions (§5.10), connected by the main window.
     new_custom_requested = Signal()
     edit_custom_requested = Signal(str)    # kind
-    delete_custom_requested = Signal(str)  # kind
+    delete_custom_requested = Signal(str)  # kind ("Remove from Project")
+    #: Library actions (§5.10). Entries are app.schematic.component_library objects.
+    place_library_requested = Signal(object)              # LibraryEntry
+    add_to_library_requested = Signal(str, object)        # kind, Library
+    delete_library_requested = Signal(object)             # LibraryEntry
+    rename_library_requested = Signal(object)             # LibraryEntry
+    transfer_library_requested = Signal(object, object, bool)  # entry, Library, move
+    manage_libraries_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -742,6 +827,8 @@ class ComponentPalette(QWidget):
         )
 
         self._scene: SchematicScene | None = None
+        self._libraries: list[Library] = []
+        self._library_entries: list[tuple[Library, list[LibraryEntry]]] = []
         self._by_cat: dict[str, list[str]] = defaultdict(list)
         self._active_cat = ""
         self._recompute_categories(preserve_active=False)
@@ -912,6 +999,109 @@ class ComponentPalette(QWidget):
         self._rebuild_active()
         self._on_search(self._search.text())   # active/results/in-use grids
 
+    # -- component libraries (§5.10) ---------------------------------------
+
+    def set_libraries(self, libraries: list[Library]) -> None:
+        """Show *libraries* (in order) as sections of the Custom category."""
+        self._libraries = list(libraries)
+        self.refresh_libraries()
+
+    def refresh_libraries(self) -> None:
+        """Re-read every library folder (after a library action, or when a folder
+        changed on disk) and rebuild the visible grids."""
+        self._library_entries = [(lib, list_entries(lib)[0]) for lib in self._libraries]
+        if self._active_cat == CUSTOM_CATEGORY:
+            self._rebuild_active()
+        self._on_search(self._search.text())
+
+    def library_entries(self) -> list[tuple[Library, list[LibraryEntry]]]:
+        return list(self._library_entries)
+
+    def _writable_libraries(self) -> list[Library]:
+        return [lib for lib in self._libraries if not lib.read_only]
+
+    def _project_library_menu(self, menu: QMenu, kind: str) -> None:
+        """"Add to Library" entries for a project component's menu."""
+        targets = self._writable_libraries()
+        if len(targets) == 1:
+            menu.addAction(f"Add to “{targets[0].name}”",
+                           lambda: self.add_to_library_requested.emit(kind, targets[0]))
+        elif targets:
+            sub = menu.addMenu("Add to Library")
+            for lib in targets:
+                sub.addAction(lib.name, lambda lib=lib: self.add_to_library_requested.emit(kind, lib))
+
+    def _entry_menu(self, menu: QMenu, entry: LibraryEntry) -> None:
+        """The right-click menu of a library tile."""
+        menu.addAction("Place", lambda: self.place_library_requested.emit(entry))
+        writable = not entry.library.read_only
+        others = [lib for lib in self._writable_libraries() if lib != entry.library]
+        if writable:
+            menu.addAction("Rename…", lambda: self.rename_library_requested.emit(entry))
+        if others:
+            copy = menu.addMenu("Copy to")
+            for lib in others:
+                copy.addAction(lib.name, lambda lib=lib: self.transfer_library_requested.emit(entry, lib, False))
+            if writable:
+                move = menu.addMenu("Move to")
+                for lib in others:
+                    move.addAction(lib.name, lambda lib=lib: self.transfer_library_requested.emit(entry, lib, True))
+        if writable:
+            menu.addSeparator()
+            menu.addAction("Delete from Library…", lambda: self.delete_library_requested.emit(entry))
+        menu.addSeparator()
+        menu.addAction("Manage Libraries…", self.manage_libraries_requested.emit)
+
+    def _section_label(self, text: str) -> QLabel:
+        label = QLabel(text)
+        label.setWordWrap(True)
+        label.setStyleSheet("QLabel { color: %s; font-size: 10px; font-weight: bold; "
+                            "padding: 6px 2px 2px 2px; }" % theme.TEXT_MUTED)
+        return label
+
+    def _hint_label(self, text: str) -> QLabel:
+        label = QLabel(text)
+        label.setWordWrap(True)
+        label.setStyleSheet("QLabel { color: %s; font-size: 11px; padding: 2px; }"
+                            % theme.TEXT_MUTED)
+        return label
+
+    def _custom_category_widget(self) -> QWidget:
+        """The Custom category: a section for this project, then one per library."""
+        host = QWidget()
+        layout = QVBoxLayout(host)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        layout.addWidget(self._section_label("THIS PROJECT"))
+        layout.addWidget(_grid(
+            self._by_cat.get(CUSTOM_CATEGORY, []), self._place,
+            edit=self.edit_custom_requested.emit,
+            delete=self.delete_custom_requested.emit,
+            library_menu=self._project_library_menu,
+            add=self.new_custom_requested.emit))
+        for lib, entries in self._library_entries:
+            title = lib.name.upper() + ("  (READ-ONLY)" if lib.read_only else "")
+            label = self._section_label(title)
+            label.setToolTip(str(lib.path))
+            layout.addWidget(label)
+            if entries:
+                layout.addWidget(_grid([], self._place, entries=entries,
+                                       place_entry=self.place_library_requested.emit,
+                                       entry_menu=self._entry_menu))
+            else:
+                layout.addWidget(self._hint_label(
+                    "No components yet. Right-click a project component and choose "
+                    "Add to Library."))
+        manage = QToolButton()
+        manage.setText("Manage Libraries…")
+        manage.setAutoRaise(True)
+        manage.setCursor(Qt.PointingHandCursor)
+        manage.setStyleSheet("QToolButton { color: %s; padding: 4px 2px; border: none; }"
+                             "QToolButton:hover { text-decoration: underline; }" % theme.ICON)
+        manage.clicked.connect(self.manage_libraries_requested.emit)
+        layout.addWidget(manage, 0, Qt.AlignLeft)
+        return host
+
     # -- placement -------------------------------------------------------
 
     def _place(self, kind: str) -> None:
@@ -969,11 +1159,13 @@ class ComponentPalette(QWidget):
         self._active.set_doc_link(*(doc if doc else (None, None)))
         body = self._active.body_layout()
         self._clear(body)
-        add = self.new_custom_requested.emit if self._active_cat == CUSTOM_CATEGORY else None
+        if self._active_cat == CUSTOM_CATEGORY:
+            body.addWidget(self._custom_category_widget())
+            return
         body.addWidget(_grid(
             self._by_cat.get(self._active_cat, []), self._place,
             edit=self.edit_custom_requested.emit,
-            delete=self.delete_custom_requested.emit, add=add))
+            delete=self.delete_custom_requested.emit))
 
     def _refresh_in_use(self) -> None:
         if self._scene is None:
@@ -987,7 +1179,8 @@ class ComponentPalette(QWidget):
         if kinds:
             body.addWidget(_grid(kinds, self._place,
                                  edit=self.edit_custom_requested.emit,
-                                 delete=self.delete_custom_requested.emit))
+                                 delete=self.delete_custom_requested.emit,
+                                 library_menu=self._project_library_menu))
         # The pinned bottom panel is hidden when empty, and while a search is
         # active (the results grid takes over the scroll region above).
         visible = bool(kinds) and not self._search.text().strip()
@@ -1026,12 +1219,18 @@ class ComponentPalette(QWidget):
             kind for kind in (k for cat in self._ordered_cats for k in self._by_cat[cat])
             if q in kind.lower() or q in REGISTRY[kind].display_name.lower()
         ]
-        self._results.set_title(f"SEARCH RESULTS ({len(matches)})")
+        found = [entry for _, entries in self._library_entries for entry in entries
+                 if q in entry.spec.display_name.lower()]
+        self._results.set_title(f"SEARCH RESULTS ({len(matches) + len(found)})")
         body = self._results.body_layout()
         self._clear(body)
         body.addWidget(_grid(matches, self._place,
                              edit=self.edit_custom_requested.emit,
-                             delete=self.delete_custom_requested.emit))
+                             delete=self.delete_custom_requested.emit,
+                             library_menu=self._project_library_menu,
+                             entries=found,
+                             place_entry=self.place_library_requested.emit,
+                             entry_menu=self._entry_menu))
 
     # -- theme -----------------------------------------------------------
 

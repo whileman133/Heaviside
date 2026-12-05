@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Component libraries.** Save custom components to library folders and reuse
+  them in any project. Each component is one `.hvc` file, so a library can live in
+  a git repository or on a shared drive. Placing a library component copies it into
+  the project, which stays self-contained. Add a project component with
+  **Add to Library**, and manage folders and components under
+  **Edit ▸ Manage Component Libraries…**. When names collide, you choose whether to
+  keep the existing component, replace it, or keep both.
+  ([#58](https://github.com/whileman133/Heaviside/issues/58))
 - **Label placement.** Rectangles and the six circle, diamond, and square
   terminals have independent Anchor and Position controls for their labels.
   Both default to Center. Export keeps the label separate from its shape.

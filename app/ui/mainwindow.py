@@ -31,8 +31,8 @@ import qtawesome as qta
 from shiboken6 import isValid as _qt_is_valid
 
 from PySide6.QtCore import (
-    QObject, QPointF, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl,
-    Signal,
+    QFile, QFileSystemWatcher, QObject, QPointF, QRectF, QRunnable, QSize, Qt,
+    QThreadPool, QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import (
     QAction, QActionGroup, QColor, QDesktopServices, QFont, QGuiApplication,
@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QMainWindow,
     QMessageBox,
@@ -87,7 +88,10 @@ from app.schematic.io import SchematicLoadError, SchematicSaveError, load, save
 from app.schematic.model import Schematic
 from app.ui.palette import ComponentPalette, WiringQuickBar
 from app.ui import theme
-from app.ui.preferences import Preferences, PreferencesDialog
+from app.ui.preferences import (
+    DEFAULT_LIBRARY_NAME, Preferences, PreferencesDialog, default_library_path,
+)
+from app.schematic import component_library as complib
 from app.ui.properties import DocumentPropertiesPanel, PropertiesPanel
 from app.ui.sourcepanel import SourcePanel
 
@@ -735,6 +739,9 @@ class MainWindow(QMainWindow):
         self._act_new_custom = QAction("New &Custom Component…", self)
         self._act_new_custom.triggered.connect(self._on_new_custom_component)
         edit_menu.addAction(self._act_new_custom)
+        self._act_manage_libraries = QAction("Manage Component &Libraries…", self)
+        self._act_manage_libraries.triggered.connect(self._on_manage_libraries)
+        edit_menu.addAction(self._act_manage_libraries)
 
         edit_menu.addSeparator()
 
@@ -980,6 +987,18 @@ class MainWindow(QMainWindow):
         self._palette.new_custom_requested.connect(self._on_new_custom_component)
         self._palette.edit_custom_requested.connect(self._on_edit_custom_component)
         self._palette.delete_custom_requested.connect(self._on_delete_custom_component)
+        self._palette.place_library_requested.connect(self._on_place_library_component)
+        self._palette.add_to_library_requested.connect(self._on_add_to_library)
+        self._palette.delete_library_requested.connect(self._on_delete_library_component)
+        self._palette.rename_library_requested.connect(self._on_rename_library_component)
+        self._palette.transfer_library_requested.connect(self._on_transfer_library_component)
+        self._palette.manage_libraries_requested.connect(self._on_manage_libraries)
+        # Re-read a library when its folder changes on disk (a git pull, a file
+        # copied in by hand, or another Heaviside window saving into it).
+        self._library_watcher = QFileSystemWatcher(self)
+        self._library_watcher.directoryChanged.connect(
+            lambda _path: self._palette.refresh_libraries())
+        self._apply_libraries()
         outer.addWidget(self._palette)
 
         # Right: a vertical stack of (canvas | properties) over (source | preview).
@@ -1611,8 +1630,9 @@ class MainWindow(QMainWindow):
                 f"{'s' if in_use != 1 else ''}. Delete those from the canvas first.")
             return
         if QMessageBox.question(
-                self, "Delete custom component",
-                f"Delete the custom component “{spec.display_name}”?") != QMessageBox.Yes:
+                self, "Remove from project",
+                f"Remove the custom component “{spec.display_name}” from this project? "
+                f"Copies in your libraries are not affected.") != QMessageBox.Yes:
             return
         del schematic.custom_components[kind]
         sync_runtime_components(schematic)   # scrub this kind, keep the rest
@@ -1620,6 +1640,201 @@ class MainWindow(QMainWindow):
         self._modified = True
         self._update_title()
         self._scene.schematic_changed.emit()
+
+    # -- Component libraries (§5.10) ----------------------------------------
+
+    def _libraries(self) -> list:
+        """The default library, then the user's extra folders (Preferences)."""
+        default = default_library_path()
+        libraries = [complib.Library(default, DEFAULT_LIBRARY_NAME)]
+        seen = {default.resolve()}
+        for folder in self._prefs.library_folders:
+            path = Path(folder)
+            if path.resolve() in seen:
+                continue
+            seen.add(path.resolve())
+            libraries.append(complib.Library(path, path.name or str(path)))
+        return libraries
+
+    def _apply_libraries(self) -> None:
+        """Show the configured libraries in the palette and watch their folders."""
+        libraries = self._libraries()
+        watched = self._library_watcher.directories()
+        if watched:
+            self._library_watcher.removePaths(watched)
+        existing = [str(lib.path) for lib in libraries if lib.path.is_dir()]
+        if existing:
+            self._library_watcher.addPaths(existing)
+        self._palette.set_libraries(libraries)
+
+    def _refresh_libraries(self) -> None:
+        """After a library write: watch any folder just created, then re-read."""
+        missing = [str(lib.path) for lib in self._libraries()
+                   if lib.path.is_dir() and str(lib.path) not in self._library_watcher.directories()]
+        if missing:
+            self._library_watcher.addPaths(missing)
+        self._palette.refresh_libraries()
+
+    def _ask_clash(self, title: str, text: str, keep_label: str) -> str | None:
+        """Ask how to resolve two different definitions with the same name.
+        Returns ``"keep"``, ``"replace"``, ``"both"``, or ``None`` (cancelled)."""
+        box = QMessageBox(QMessageBox.Question, title, text, parent=self)
+        keep = box.addButton(keep_label, QMessageBox.AcceptRole)
+        replace = box.addButton("Replace", QMessageBox.DestructiveRole)
+        both = box.addButton("Keep Both…", QMessageBox.ActionRole)
+        box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(keep)
+        box.exec()
+        return {keep: "keep", replace: "replace", both: "both"}.get(box.clickedButton())
+
+    def _ask_new_name(self, title: str, current: str, taken) -> str | None:  # noqa: ANN001
+        """Prompt for a component name that ``taken(name)`` accepts as free."""
+        n = 2
+        while taken(f"{current} {n}"):
+            n += 1
+        suggestion = f"{current} {n}"
+        while True:
+            name, ok = QInputDialog.getText(self, title, "Component name:", text=suggestion)
+            name = " ".join(name.split())
+            if not ok or not name:
+                return None
+            if not taken(name):
+                return name
+            QMessageBox.information(self, title, f"“{name}” is already taken. Choose another name.")
+            suggestion = name
+
+    def _on_place_library_component(self, entry) -> None:  # noqa: ANN001
+        """Copy a library component into the project and start placing it. When
+        the project already has a different component of that name, ask which to
+        use; an identical one is simply reused."""
+        project = self._scene.schematic.custom_components
+        incoming = entry.spec
+        existing = project.get(incoming.name)
+        if existing is None:
+            self._install_custom_component(incoming, rebuild=False)
+            spec = incoming
+        elif complib.same_definition(existing, incoming):
+            spec = existing
+        else:
+            choice = self._ask_clash(
+                "Component already in project",
+                f"This project already has a different “{existing.display_name}”. "
+                f"Replacing it updates every placed copy.",
+                "Use Project Version")
+            if choice == "keep":
+                spec = existing
+            elif choice == "replace":
+                self._install_custom_component(incoming, rebuild=True)
+                spec = incoming
+            elif choice == "both":
+                from app.components.custom import make_kind
+                name = self._ask_new_name("Keep both", incoming.display_name,
+                                          lambda n: make_kind(n) in project)
+                if name is None:
+                    return
+                spec = complib.renamed(incoming, name)
+                self._install_custom_component(spec, rebuild=False)
+            else:
+                return
+        self._scene.start_placement(spec.name)
+
+    def _on_add_to_library(self, kind: str, library) -> None:  # noqa: ANN001
+        """Save a project component into *library* (an explicit promotion)."""
+        spec = self._scene.schematic.custom_components.get(kind)
+        if spec is None:
+            return
+        try:
+            try:
+                complib.add(library, spec)
+            except complib.NameClash as clash:
+                try:
+                    same = complib.same_definition(complib.read_component(clash.path), spec)
+                except complib.LibraryError:
+                    same = False
+                if same:
+                    self.statusBar().showMessage(
+                        f"“{spec.display_name}” is already in {library.name}.", 5000)
+                    return
+                choice = self._ask_clash(
+                    "Component already in library",
+                    f"{library.name} already has a different “{spec.display_name}”. "
+                    f"Replacing it does not change projects that use it.",
+                    "Keep Library Version")
+                if choice == "replace":
+                    complib.add(library, spec, replace=True)
+                elif choice == "both":
+                    name = self._ask_new_name(
+                        "Keep both", spec.display_name,
+                        lambda n: complib.find(library, n) is not None)
+                    if name is None:
+                        return
+                    complib.add(library, complib.renamed(spec, name))
+                else:
+                    return
+        except (complib.LibraryError, OSError) as exc:
+            QMessageBox.warning(self, "Add to library", f"Could not save the component:\n{exc}")
+            return
+        self._refresh_libraries()
+        self.statusBar().showMessage(f"Added “{spec.display_name}” to {library.name}.", 5000)
+
+    def _on_delete_library_component(self, entry) -> None:  # noqa: ANN001
+        """Move a library component's file to the Trash. Projects keep their copies."""
+        if QMessageBox.question(
+                self, "Delete from library",
+                f"Move “{entry.spec.display_name}” from {entry.library.name} to the Trash? "
+                f"Projects that use it keep their own copies.") != QMessageBox.Yes:
+            return
+        result = QFile.moveToTrash(str(entry.path))
+        ok = result[0] if isinstance(result, tuple) else bool(result)
+        if not ok:
+            QMessageBox.warning(self, "Delete from library",
+                                f"Could not move {entry.path.name} to the Trash.")
+        self._refresh_libraries()
+
+    def _on_rename_library_component(self, entry) -> None:  # noqa: ANN001
+        name, ok = QInputDialog.getText(self, "Rename component", "Component name:",
+                                        text=entry.spec.display_name)
+        name = " ".join(name.split())
+        if not ok or not name or name == entry.spec.display_name:
+            return
+        try:
+            complib.rename(entry, name)
+        except (complib.LibraryError, OSError) as exc:
+            QMessageBox.warning(self, "Rename component", str(exc))
+        self._refresh_libraries()
+
+    def _on_transfer_library_component(self, entry, library, move: bool) -> None:  # noqa: ANN001
+        """Copy or move a library component into another library."""
+        verb = "Move" if move else "Copy"
+        try:
+            try:
+                (complib.move_to if move else complib.copy_to)(entry, library)
+            except complib.NameClash:
+                choice = self._ask_clash(
+                    f"{verb} component",
+                    f"{library.name} already has a component named “{entry.spec.display_name}”.",
+                    "Keep Existing")
+                if choice == "replace":
+                    (complib.move_to if move else complib.copy_to)(entry, library, replace=True)
+                elif choice == "both":
+                    name = self._ask_new_name(
+                        "Keep both", entry.spec.display_name,
+                        lambda n: complib.find(library, n) is not None)
+                    if name is None:
+                        return
+                    complib.add(library, complib.renamed(entry.spec, name))
+                    if move:
+                        entry.path.unlink()
+                else:
+                    return
+        except (complib.LibraryError, OSError) as exc:
+            QMessageBox.warning(self, f"{verb} component", str(exc))
+        self._refresh_libraries()
+
+    def _on_manage_libraries(self) -> None:
+        from app.ui.library_dialog import LibraryDialog
+        LibraryDialog(self).exec()
+        self._apply_libraries()
 
     def _install_custom_component(self, spec, *, rebuild: bool) -> None:  # noqa: ANN001
         """Store *spec* on the document, register it at runtime, refresh the palette,
