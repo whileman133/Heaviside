@@ -453,6 +453,13 @@ A **`node`** element comes in two flavours, distinguished by the *data* rather t
 - **`paths`** — the stroked/filled body geometry: `{d, stroke_width, fill, stroke}`.
 - **`glyphs`** — text marks (the `+`/`−` of sources, a flip-flop's D/Q/CLK). dvisvgm emits these as `<use>` references into `<defs>`; the pipeline **resolves them at build time** into `{d, matrix, stroke_width}`, where `matrix` is the composed affine (enclosing-group matrix ∘ `<use>` translation). This is why the geometry is self-contained — no `<use>`/`<defs>` indirection survives, so the app needs no SVG access. A TeX **rule** (e.g. the overline of `\ctikztextnot{Q}` — the flip-flop's Q̄) is emitted as a `<rect>`; `render.parse_geometry` captures it as a glyph too (a closed rectangle path + the rect's transform), so the bar paints on the canvas rather than being dropped (regression: `test_parse_geometry_captures_rect_as_glyph`). `svgsym.symbol_paths` paints each glyph as a filled body via `QTransform(*matrix)` then the component transform.
 
+**Resistor properties.** Individual resistors can override body width and
+scale. American zigzag shapes also support a zigzag count, and potentiometers
+accept a fractional wiper position from 0 to 1. The values use the existing
+integer `params` map, with fractional values stored in thousandths. Export
+uses local CircuiTikZ options and preserves the document-wide resistor style.
+Changing the wiper position moves its attached wires.
+
 **Diode body scale (a document property).** CircuiTikZ's default diode body is visually large next to the other bipoles (the manual recommends shrinking it), so the diode body size is a **per-document** setting, `Schematic.diode_scale`, edited from the Document inspector's **Diode scale** field (§10.3) and **defaulting to 0.6** for a new document (the manual's recommended value). A pre-0.9 file that predates the field still loads at the baked baseline **0.8**, so its diodes are unchanged (`io.load`). The code generator emits a picture-scoped `\ctikzset{diodes/scale=<diode_scale>}` for any schematic containing a diode-family symbol. **What counts as a diode** is decided by `library.is_diode` (and its generator twin `generate.is_diode`): a **two-terminal member of the `Diodes` category** (`category == "Diodes"`, `emission == "path"`, exactly two pins) — the set CircuiTikZ's `diodes/scale` key actually resizes. This is keyed off category/emission/pin-count rather than a `filled` variant name, because the library encodes diode fill in distinct `empty`/`full`/`stroke` *kinds* with no variant, so a variant-name test would miss them. **Tripoles in the family (thyristor/triac/GTO/PUT) are excluded**: their gate anchor moves with `diodes/scale`, which would desync the canvas pin from the export. The geometry pipeline **bakes** the canvas SVG assets at `DIODE_SYMBOL_SCALE` (0.8) — the baseline (`generate.is_diode` gates that baking, so the runtime and generator diode sets must stay identical) — and the canvas reflects a *different* document scale by drawing the diode **body** scaled about its centre by `diode_scale / 0.8` (`ComponentItem._diode_body_scale`): the body is every path except the full-span axial **lead** (which runs terminal-to-terminal *under* the body, so scaling the body leaves no gap), matching CircuiTikZ, which shrinks only the body while the leads auto-extend (the 2-GU span and pin positions are unchanged). It does not affect the MOSFET body-diode (a tripole shape). `DIODE_SYMBOL_SCALE` in `app/components/library.py` (the baked baseline) and `DIODE_SCALE` in the export script must match.
 
 **Two-port blocks keep their inner symbol upright.** CircuiTikZ's boxed path blocks (`\pgfcirc@define@twoports` in `pgfcircquadpoles.tex`: the filters, `adc`/`dac`, `dsp`/`fft`, attenuators, phase shifters, the nonlinear blocks, and the ac/dc converters; `library.TWOPORT_UPRIGHT_INNER`) turn the box and leads with the path but **counter-rotate everything inside** by the path direction snapped to a quarter turn (`\@@rotation`, reproduced with its truncating thresholds by `library.twoport_inner_rotation`). A vertical `to[adc]` therefore still shows a `/` diagonal with upright letters, and a filter's waves stay horizontal. A mirrored block is still a reflection: the `mirror` key's perpendicular flip is applied before the counter-rotation, so a mirrored `adc` shows a `\` diagonal at every rotation. For a "backwards" path (counter-rotation ≥ 145°, a path heading left or up), the A/D-style blocks (`adc`, `dac`, `twoportsplit`, and the single- and three-phase ac↔dc converters; `library.TWOPORT_SWAP_ANCHORS`) also **swap their two halves**: the content in the upper-left and lower-right corners trades places without turning. The canvas reproduces this in `items.twoport_inner_paths`. The baked geometry is the block on a rightward path. The function keeps the lead (the widest, full-span path), moves each half to the point reflection of its anchor when the halves swap, and turns every other path about the box centre by the counter-rotation, worked out from the item transform's local +x axis (rotation and mirror) mapped into TikZ y-up (`items.twoport_inner_rotation_for`). The square box maps onto itself. The detector (`…@norotate`) and the amplifier triangles are not in the set: they turn rigidly with the path, like every other symbol.
@@ -755,7 +762,14 @@ The canvas item draws the text centered at the position using a QFont with match
 **Rectangle (`rect`):**  
 `RectComponent.position` is the first corner (top-left when span is positive). `RectComponent.span_override` (or `default_span` = (2,2) when not set) gives the offset `(dx, dy)` to the opposite corner. The draw style is carried by the shared `StyledComponent` fields — `line_style` (e.g. `dashed`, `dotted`, `dash dot`) and `fill_color` — plus the unified `Component.line_width` (pt) for the outline, and composed into the `\draw[…]` argument by `compose_style_options()` (the same helper used for `bipole`). The canvas item draws the rectangle with the selected style and shows a square drag handle at the far corner when selected (no circuit pin dots). Resizing via the corner handle is undoable via `ResizeCommand`; style edits via the per-field `SetFillColorCommand` / `SetComponentLineWidthCommand` / `SetLineStyleCommand`.
 
-**Text (block-diagram label).** `RectComponent.options` holds a raw LaTeX text fragment (same convention as a `text_node`: `$…$` typesets as math, plain text renders verbatim) centred inside the box by default. **Anchor** chooses the point on the label, and **Position** chooses the point on the rectangle. Each offers the eight compass directions and Center. Appearance is controlled by the `FontedComponent` fields (`font_size` default 12 pt, `font_bold`, `font_italic`, `font_family`). On the canvas the fragment is typeset via the shared async `render_async` path (`RectItem._request_vector` → positioned `_vec_path`, raw-text fallback until it renders), mirroring `TextNodeItem`/`BipoleItem`. **Double-clicking** a rect activates an in-place editor (the shared `LabelTextItem`) at the label placement, pre-filled with `options`; **Enter** or focus-loss commits via `edit_component_options` (`EditCommand`), **Escape** cancels — the painted text is suppressed while editing. The text is edited verbatim (no comma↔newline conversion). The **Text content** inspector field edits the same `options`.
+**Text (block-diagram label).** `RectComponent.options` holds a raw LaTeX text fragment (same convention as a `text_node`: `$…$` typesets as math, plain text renders verbatim) centred inside the box by default. **Anchor** chooses the point on the label, and **Position** chooses the point on the rectangle. Each offers the eight compass directions and Center. Auto anchoring faces the rectangle, and Gap offsets the label outward from an edge. Appearance is controlled by the `FontedComponent` fields (`font_size` default 12 pt, `font_bold`, `font_italic`, `font_family`). On the canvas the fragment is typeset via the shared async `render_async` path (`RectItem._request_vector` → positioned `_vec_path`, raw-text fallback until it renders), mirroring `TextNodeItem`/`BipoleItem`. **Double-clicking** a rect activates an in-place editor (the shared `LabelTextItem`) at the label placement, pre-filled with `options`; **Enter** or focus-loss commits via `edit_component_options` (`EditCommand`), **Escape** cancels — the painted text is suppressed while editing. The text is edited verbatim (no comma↔newline conversion). The **Text content** inspector field edits the same `options`.
+
+**Rectangle interior text.** Properties edits this separately from the
+rectangle label. Interior text wraps to the available width, supports left,
+center, and right alignment, and stays within the rectangle. Its Text color is
+independent of the external label color. The fill opacity
+applies only to the background. Label color is independent of the outline and
+fill. Circuit-node text and path labels also support independent label color.
 
 **Edge wire connections (opt-in).** When `wire_connections` is on, every 0.25 GU grid point on the rectangle's perimeter (`rect_perimeter_points`, empty when the flag is off) is a wire-connection point — exposed through `component_connection_points` (which returns the perimeter for a rect, named pins otherwise). A wire endpoint landing on an edge is **connected** (no open-circle terminal; see §6.4) and **follows the rectangle** when it is moved (uniform translation) or **resized** (an anchored scale about the fixed corner: a connection point P maps to `position + (P − position)·(new_span/old_span)`, snapped to 0.25 GU, so each edge point stays on its corresponding edge). Move-follow reuses the shared `reshape_wire_points`; resize-follow is computed by `reshape.compute_box_resize_reshape` (applied by `ResizeCommand`, and ghosted from the same function by the live preview in `drag.py`). Rect edge points do **not** trigger junction dots, but **are** offered as wire-drawing snap targets (`nearest_connection_point`) and as **SELECT-mode wire auto-start** targets: clicking an *unconnected* edge point (tightly, within `PIN_GRAB_GU`) starts a new wire there, exactly like clicking a free component pin (`unconnected_pin_at` uses `nearest_connection_point`). The connection points are drawn as small **muted-red dots** around the perimeter (`RectItem._connection_dots_local`, `_CONN_DOT_COLOR`/`_CONN_DOT_R` — smaller and more translucent than a component pin) so the connection rail is visible without being obtrusive (no dots when the flag is off — `_draw_connection_dots`); clicking the rect *interior* (not on a dot) still selects/drags it. `RectComponent.options` holds the rect's centred text, loaded verbatim; its draw style lives in the dedicated `StyledComponent` fields (see §9.4).
 
@@ -2326,7 +2340,7 @@ On file load, the application:
 
 ### 9.4 Versioning
 
-The JSON `version` field is the **file-format version** (`_FORMAT_VERSION` in `schematic/io.py`), tracked **independently of both the application version and the spec version**. It changes *only* when the on-disk format changes — not on every app release — so it remains a reliable answer to the one question it exists for: "can this build read this file?" (Most app releases ship UI, component, or bug-fix changes that leave the format untouched, and such a release must not restamp saved files with a new format number.) The loader accepts any version in `_KNOWN_VERSIONS` (`{"0.1", …, "0.14"}`); `save` always writes the **current** format version (`0.14`). The bumps are backward-compatible (older files still open with defaults for the missing fields) — `save` then re-stamps them at the current version. A file whose `version` is not recognised is rejected with a descriptive error that tells the user the file was likely saved by a newer release and to update Heaviside.
+The JSON `version` field is the **file-format version** (`_FORMAT_VERSION` in `schematic/io.py`), tracked **independently of both the application version and the spec version**. It changes *only* when the on-disk format changes — not on every app release — so it remains a reliable answer to the one question it exists for: "can this build read this file?" (Most app releases ship UI, component, or bug-fix changes that leave the format untouched, and such a release must not restamp saved files with a new format number.) The loader accepts any version in `_KNOWN_VERSIONS` (`{"0.1", …, "0.15"}`); `save` always writes the **current** format version (`0.15`). The bumps are backward-compatible (older files still open with defaults for the missing fields) — `save` then re-stamps them at the current version. A file whose `version` is not recognised is rejected with a descriptive error that tells the user the file was likely saved by a newer release and to update Heaviside.
 
 Format versions:
 
@@ -2351,7 +2365,8 @@ Format versions:
   `label_position` settings. Seven-segment controls use the existing `variants`
   and `params` maps.
   The document resistor style remains valid in earlier versions and in 0.14.
-  Bundled examples are saved as 0.14.
+- **0.15** — stores independent label color and gap, plus rectangle interior
+  text, color, anchor, alignment, and fill opacity. Bundled examples use 0.15.
 
 ### 9.5 Bundled Examples
 
@@ -2516,7 +2531,7 @@ the handler is individually guarded so it can never raise itself.
 
 Left panel, fixed width `_PALETTE_WIDTH` (≈340px — wide enough for the 3-column
 card grid). A search box at the top
-(focus with `Ctrl+/`), then a **scrolling region** holding the Categories /
+(focus with `Ctrl+F`), then a **scrolling region** holding the Categories /
 active-category / search-results sections, and a **pinned bottom region**
 holding "in use in document". The two regions **scroll independently** (each has
 its own `QScrollArea`), so the placed kinds stay reachable at the bottom no
@@ -2603,7 +2618,7 @@ bound. **Rotate is `Ctrl+R`** (⌘R on macOS) — a window-level `QShortcut`
 (`MainWindow._rotate_shortcut` → `scene.rotate_selected_cw`, which rotates the
 selection or the placement ghost), deliberately a *modified* key so the plain
 letters stay free for placement (including swapping the ghost with `r`). The only
-other palette key is `Ctrl+/` (focus the search box, a window-level `QShortcut`).
+other palette key is `Ctrl+F` (focus the search box, a window-level `QShortcut`).
 
 A non-empty **search** replaces the categories/active/in-use sections with a flat
 **Search results** grid of every component whose `kind` or `display_name` matches
@@ -2730,7 +2745,7 @@ light/dark theme via `apply_theme`.
 | Pan mode (persistent) | `P` |
 | Rotate selection / placement ghost 45° CW — 90° when a wire is selected (§10.2) | `Ctrl+R` (⌘R on macOS) |
 | Place a component by its key — or swap the active ghost (configurable, §10.2) | `r`/`c`/`l`/`d`/`g`/`t`/`v`/`i`, … |
-| Focus palette search | `Ctrl+/` |
+| Focus palette search | `Ctrl+F` |
 | Cycle, while hovering: endpoint-label position (over a label) / endpoint marker (over any endpoint) / line style (over the body) | `Tab` / `Shift+Tab` |
 | Cancel / Select mode | `Escape` |
 | Pan (transient) | `Space` + drag |
@@ -2771,7 +2786,7 @@ The dialog reads current values on open and writes them back only on **OK**;
 **Cancel** discards changes. Accepting the dialog refreshes the source panel and
 recompiles the preview so a display change (e.g. marking unconnected pins) is
 reflected immediately. Settings are organised into tabs — **Export**
-(auto-export-on-save formats + PNG resolution), **Appearance** (Display and
+(default save directory, auto-export-on-save formats, and PNG resolution), **Appearance** (Display and
 Rendering options), **Shortcuts** (the component placement keymap, §10.2),
 **Tools** (external-tool paths), and **Updates** (the
 startup update check, §11.2) — so the dialog stays compact as options grow.
@@ -2793,11 +2808,12 @@ Current settings:
 
 | Setting | Key | Default | Effect |
 |---------|-----|---------|--------|
-| Auto-export TeX on save | `export/auto_tex_on_save` | **on** | After a successful save of `<name>.hv`, also write the includable `<name>.tex` snippet (§8.5) to the same directory. On by default: the `.tex` fragment is the primary output for the LaTeX/Overleaf/LyX audience (`\input` it into a paper), and unlike SVG/EPS it is pure Python — it needs no `pdflatex` or converter, so it always succeeds. With PDF + PNG it forms the default sibling set; EPS/SVG stay opt-in. |
-| Auto-export PDF on save | `export/auto_pdf_on_save` | **on** | After a successful save of `<name>.hv`, also write `<name>.pdf` to the same directory. On by default: PDF is the figure format LyX/Overleaf/pdflatex include natively, and it needs nothing beyond the pdflatex compile the preview already requires. |
-| Auto-export EPS on save | `export/auto_eps_on_save` | off | After a successful save, also write `<name>.eps` to the same directory. |
-| Auto-export SVG on save | `export/auto_svg_on_save` | **off** | After a successful save, also write `<name>.svg` to the same directory. Off by default: SVG serves non-LaTeX destinations and is the only format needing a PDF→vector converter (pdftocairo or Inkscape, §8.6) — defaulting it on made converter-less saves fail the export with a status-bar notice on every save. A missing tool still fails this export non-fatally (status bar), never the save. |
-| Auto-export PNG on save | `export/auto_png_on_save` | **on** | After a successful save, also write `<name>.png` (rendered at the PNG-resolution preference) to the same directory. Needs pdflatex. |
+| Default save directory | `export/default_save_directory` | empty | Opens new saves, Save As, and manual exports in the chosen folder. Automatic exports also go there. Clearing the preference restores the usual file dialogs and places automatic exports beside the schematic. Saving an already named schematic writes to its existing path. |
+| Auto-export TeX on save | `export/auto_tex_on_save` | **on** | After a successful save of `<name>.hv`, also write the includable `<name>.tex` snippet (§8.5) to the default save directory or beside the schematic. On by default: the `.tex` fragment is the primary output for the LaTeX/Overleaf/LyX audience (`\input` it into a paper), and unlike SVG/EPS it is pure Python — it needs no `pdflatex` or converter, so it always succeeds. With PDF + PNG it forms the default sibling set; EPS/SVG stay opt-in. |
+| Auto-export PDF on save | `export/auto_pdf_on_save` | **on** | After a successful save of `<name>.hv`, also write `<name>.pdf` to the default save directory or beside the schematic. On by default: PDF is the figure format LyX/Overleaf/pdflatex include natively, and it needs nothing beyond the pdflatex compile the preview already requires. |
+| Auto-export EPS on save | `export/auto_eps_on_save` | off | After a successful save, also write `<name>.eps` to the default save directory or beside the schematic. |
+| Auto-export SVG on save | `export/auto_svg_on_save` | **off** | After a successful save, also write `<name>.svg` to the default save directory or beside the schematic. Off by default: SVG serves non-LaTeX destinations and is the only format needing a PDF→vector converter (pdftocairo or Inkscape, §8.6) — defaulting it on made converter-less saves fail the export with a status-bar notice on every save. A missing tool still fails this export non-fatally (status bar), never the save. |
+| Auto-export PNG on save | `export/auto_png_on_save` | **on** | After a successful save, also write `<name>.png` (rendered at the PNG-resolution preference) to the default save directory or beside the schematic. Needs pdflatex. |
 | PNG resolution | `export/png_dpi` | **300** | Dots-per-inch for **Copy PNG** and **PNG export / auto-export** (300 dpi is publication grade). A spin box (72–1200) in the Auto-export group. The accessor **clamps the stored value to 72–1200 on read**, so a corrupt or hand-edited settings file cannot drive a pathological render size. |
 | Force built-in (ziamath) renderer | `render/force_ziamath` | off | Typeset on-canvas equation labels with the bundled pure-Python ziamath engine even when system LaTeX is present (§8.4). A debug aid; ziamath is used automatically anyway when LaTeX is absent. Toggling re-typesets existing labels (`retypeset_labels`). |
 | Tool paths | `tools/pdflatex`, `tools/latex`, `tools/dvisvgm`, `tools/pdftocairo`, `tools/inkscape` | empty (auto-detect) | Explicit path to each external tool (§8.7). Blank = discover on `PATH`. A **Tools** group in the dialog provides a field + **Browse…** per tool with live status (found-on-PATH / will-use-this-path / not-found). Applied via `tools.set_tool_paths()` on accept, then the dependency check, label re-typeset, and recompile re-run. |
@@ -3596,7 +3612,7 @@ and in a menu and that triggering it opens `_ISSUES_URL` via
 **Symbol line style, line colour and fill (§7.8).** `test_shapes.py` verifies the capability tables against the registry and checks canvas fill pixels. `test_codegen.test_symbol_style_stays_in_component_options` checks option placement and unsupported styles. `test_styled_node_keeps_its_named_wire_anchor` covers anchor preservation. The slow `test_annotated_symbol_fill_stays_inside_body` compiles american and european annotation cases with `pdflatex` and compares raster colours. `test_properties.py` covers row visibility and capability-aware bulk edits with undo. `test_io.py` covers the appearance round trip and format 0.13 compatibility.
 
 **Format 0.14 and component controls.** Regression tests cover loading a
-European-styled 0.13 drawing with a wired wiper, saving in 0.14, and preserving
+European-styled 0.13 drawing with a wired wiper, saving in the current format, and preserving
 its document setting and component kind on export. The example test verifies every bundled example
 uses the current format. Targeted tests cover arc persistence and arrow tips,
 inversion with attached wires, configurable chip numbering and upright labels,

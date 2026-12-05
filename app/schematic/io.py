@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from app.components.model import (
+    DEFAULT_LABEL_GAP,
     LABEL_DIRECTIONS,
     ARC_FIELDS,
     ArcComponent,
@@ -116,12 +117,13 @@ from app.schematic.validate import validate
 #: would silently strip them on save, so the bump refuses the newer file; 0.1–0.12 files
 #: load unchanged (absent fields default to empty).
 #: 0.14 records path inversion, arc settings, label placement, and component options.
-_FORMAT_VERSION: str = "0.14"
+#: 0.15 adds label color and gap, rectangle interior text, and fill opacity.
+_FORMAT_VERSION: str = "0.15"
 
 # File-format versions this loader accepts. Extend when new versions are defined.
 _KNOWN_VERSIONS: set[str] = {
     "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "0.10", "0.11",
-    "0.12", "0.13", "0.14",
+    "0.12", "0.13", "0.14", "0.15",
 }
 
 # Refuse to parse implausibly large files (a real schematic is a few hundred KB
@@ -341,9 +343,16 @@ def _component_to_dict(c: Component) -> dict[str, Any]:
         d["mirror_v"] = True
     if c.invert:
         d["invert"] = True
-    for field in ("label_anchor", "label_position"):
-        if getattr(c, field) != "center":
+    for field, default in (("label_anchor", "auto"), ("label_position", "center"),
+                           ("label_color", ""), ("label_gap", DEFAULT_LABEL_GAP)):
+        if getattr(c, field) != default:
             d[field] = getattr(c, field)
+    if isinstance(c, RectComponent):
+        for field, default in (("rect_text", ""), ("rect_text_color", ""),
+                               ("rect_text_anchor", "center"),
+                               ("rect_text_align", "center"), ("fill_opacity", 1.0)):
+            if getattr(c, field) != default:
+                d[field] = getattr(c, field)
     # Node-style {…} slot text; omitted when empty (the common case).
     if c.node_text:
         d["node_text"] = c.node_text
@@ -447,6 +456,23 @@ def _require(data: dict, key: str, context: str) -> Any:
     if key not in data:
         raise SchematicLoadError(f"Missing required field '{key}' in {context}")
     return data[key]
+
+
+def _label_string(data: dict, field: str, ctx: str) -> str:
+    value = data.get(field, "")
+    if not isinstance(value, str):
+        raise SchematicLoadError(f"{ctx}.{field} must be a string")
+    return value
+
+
+def _bounded_float(data: dict, field: str, default: float, maximum: float, ctx: str) -> float:
+    try:
+        value = _finite(float(data.get(field, default)), f"{ctx}.{field}")
+    except (TypeError, ValueError) as exc:
+        raise SchematicLoadError(f"{ctx}.{field} must be a number") from exc
+    if not 0 <= value <= maximum:
+        raise SchematicLoadError(f"{ctx}.{field} is outside its supported range")
+    return value
 
 
 def _finite(value: float, what: str) -> float:
@@ -756,11 +782,24 @@ def _dict_to_component(data: Any, index: int) -> Component:
         "scale": scale,
     }
 
-    for field in ("label_anchor", "label_position"):
-        value = data.get(field, "center")
-        if not isinstance(value, str) or value not in LABEL_DIRECTIONS:
+    for field, default in (("label_anchor", "auto"), ("label_position", "center")):
+        value = data.get(field, default)
+        if not isinstance(value, str) or (value not in LABEL_DIRECTIONS and value != default):
             raise SchematicLoadError(f"{ctx}.{field} must be a label direction")
         kwargs[field] = value
+
+    kwargs["label_color"] = _label_string(data, "label_color", ctx)
+    kwargs["label_gap"] = _bounded_float(data, "label_gap", DEFAULT_LABEL_GAP, 100, ctx)
+    if issubclass(cls, RectComponent):
+        kwargs["rect_text"] = _label_string(data, "rect_text", ctx)
+        kwargs["rect_text_color"] = _label_string(data, "rect_text_color", ctx)
+        for field, allowed in (("rect_text_anchor", LABEL_DIRECTIONS),
+                               ("rect_text_align", ("left", "center", "right"))):
+            value = data.get(field, "center")
+            if not isinstance(value, str) or value not in allowed:
+                raise SchematicLoadError(f"{ctx}.{field} has an invalid value")
+            kwargs[field] = value
+        kwargs["fill_opacity"] = _bounded_float(data, "fill_opacity", 1.0, 1.0, ctx)
 
     # Older files omit z_order for plain components.
     raw_z = data.get("z_order", 0)

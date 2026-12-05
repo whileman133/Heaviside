@@ -9,6 +9,7 @@ ComponentDef.component_class points to the appropriate subclass for each kind.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from math import hypot
 
 
 LABEL_DIRECTIONS = {
@@ -22,6 +23,31 @@ LABEL_DIRECTIONS = {
     "north": (0.5, 0.0),
     "south": (0.5, 1.0),
 }
+DEFAULT_LABEL_GAP = 0.15
+RECT_TEXT_PADDING_PT = 6
+
+
+def label_gap_offset(position: str, gap: float) -> tuple[float, float]:
+    x, y = LABEL_DIRECTIONS[position]
+    x, y = x - 0.5, y - 0.5
+    length = hypot(x, y)
+    return (gap * x / length, gap * y / length) if length else (0.0, 0.0)
+
+
+def label_anchor_for(anchor: str, position: str) -> str:
+    if anchor != "auto":
+        return anchor
+    x, y = LABEL_DIRECTIONS[position]
+    return facing_label_anchor(x - 0.5, y - 0.5)
+
+
+def facing_label_anchor(dx: float, dy: float) -> str:
+    """Choose the upright label anchor opposite an outward canvas direction."""
+    x = 0.5 if abs(dx) < 1e-9 else float(dx < 0)
+    y = 0.5 if abs(dy) < 1e-9 else float(dy < 0)
+    return next(name for name, point in LABEL_DIRECTIONS.items() if point == (x, y))
+
+
 POSITIONABLE_LABEL_KINDS = frozenset({
     "rect", "circ", "ocirc", "diamondpole", "odiamondpole", "squarepole", "osquarepole",
 })
@@ -202,8 +228,11 @@ class Component:
     On the Qt canvas this maps directly to ``QGraphicsItem.setZValue()``.
     Persisted (``schematic/io.py``) only when non-zero."""
 
-    label_anchor: str = "center"
-    """Compass point on the label for kinds in :data:`POSITIONABLE_LABEL_KINDS`."""
+    label_anchor: str = "auto"
+    """Label compass anchor or auto to face the symbol."""
+
+    label_color: str = ""
+    label_gap: float = DEFAULT_LABEL_GAP
 
     label_position: str = "center"
     """Compass point on the symbol or rectangle where the label attaches."""
@@ -304,6 +333,12 @@ class RectComponent(FontedComponent, StyledComponent, DrawingComponent):
     FontedComponent and style the label. ``options`` holds the raw LaTeX
     fragment (empty = no text). The text is centred inside the box by default.
     """
+
+    rect_text: str = ""
+    rect_text_color: str = ""
+    rect_text_anchor: str = "center"
+    rect_text_align: str = "center"
+    fill_opacity: float = 1.0
 
     wire_connections: bool = False
     """True ⇒ wires connect at any 0.25-GU grid point on the perimeter (block

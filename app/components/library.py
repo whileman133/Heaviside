@@ -27,6 +27,7 @@ import math
 from functools import lru_cache
 from pathlib import Path
 
+from app.components import resistors
 from app.components.model import Component, ComponentDef, PinDef, SymbolComponent, seven_segment_display
 from app.resources import component_data_path, resource_path
 
@@ -338,6 +339,11 @@ def resolved_pins(comp: "Component") -> list[PinDef]:
         from app.components.registry import REGISTRY
         defn = REGISTRY.get(comp.kind)
         pins = list(defn.pins) if defn else []
+        sx, sy, wiper = resistors.body_transform(comp)
+        if defn and pins[2:] and (sx, sy, wiper) != (1.0, 1.0, 0.0):
+            center = defn.default_span[0] / 2
+            pins[2:] = [PinDef(pin.name, (center + (pin.offset[0] - center) * sx + wiper,
+                                          pin.offset[1] * sy)) for pin in pins[2:]]
         if defn and comp.invert and supports_invert(comp):
             span = defn.default_span[0]
             pins[2:] = [PinDef(pin.name, (span - pin.offset[0], pin.offset[1]))
@@ -520,12 +526,12 @@ def node_label_anchor(comp: "Component") -> str:
     transistor's label extends left (``east``) where the upright inline text extends
     right, a transistor rotated 90° hangs its label below (``north``), and a supply
     rail's sits centred above (``south``)."""
-    from app.components.model import POSITIONABLE_LABEL_KINDS
+    from app.components.model import POSITIONABLE_LABEL_KINDS, label_anchor_for
     from app.components.registry import REGISTRY
     from app.schematic.model import rotate_vector
 
     if comp.kind in POSITIONABLE_LABEL_KINDS:
-        return comp.label_anchor
+        return label_anchor_for(comp.label_anchor, comp.label_position)
     if has_chip_pin_numbers(comp.kind):
         return "center"
     defn = REGISTRY.get(comp.kind)

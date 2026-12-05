@@ -63,12 +63,14 @@ from PySide6.QtWidgets import (
 from app.canvas.commands import SetDocumentPropertiesCommand
 from app.canvas.scene import SchematicScene
 from app.codegen.circuitikz import is_node_style, is_single_terminal_node
+from app.components import resistors
 from app.components.style import split_top_level
 from app.ui import theme
 from app.components.library import supports_invert
 from app.components.shapes import style_capabilities
 from app.components.model import (
     ARC_ARROW_STYLES,
+    DEFAULT_LABEL_GAP,
     LABEL_DIRECTIONS,
     POSITIONABLE_LABEL_KINDS,
     SEVEN_SEGMENT_DOTS,
@@ -813,17 +815,26 @@ class OptionsSection(InspectorSection):
 
 class LabelTextSection(InspectorSection):
     def _build_placement(self) -> None:
-        directions = list(LABEL_DIRECTIONS)
         self._placement = {}
         for field, label in (("label_anchor", "Anchor"), ("label_position", "Position")):
-            def change(index, name=field, undo_label=label):
+            directions = list(LABEL_DIRECTIONS)
+            if field == "label_anchor":
+                directions.insert(0, "auto")
+
+            def change(index, choices=directions, name=field, undo_label=label):
                 if index >= 0:
                     self._apply(undo_label, lambda scene, cid:
-                                scene.edit_label_placement(cid, name, directions[index]))
+                                scene.edit_label_placement(cid, name, choices[index]))
 
             row, combo = _make_combo_row(label, [direction.title() for direction in directions], change)
             self._placement[field] = row, combo
             self.body.addLayout(row)
+        self._gap_row, self._gap = _make_double_spin_row(
+            "Gap", 0, 100, 0.05, 2, DEFAULT_LABEL_GAP,
+            lambda v: self._apply("Label gap", lambda s, cid: s.edit_label_setting(cid, "label_gap", v)),
+        )
+        self._gap.setSuffix(" cm")
+        self.body.addLayout(self._gap_row)
 
     def _load_placement(self, comp: Component) -> None:
         enabled = comp.kind in POSITIONABLE_LABEL_KINDS
@@ -832,6 +843,72 @@ class LabelTextSection(InspectorSection):
             if enabled:
                 with QSignalBlocker(combo):
                     combo.setCurrentText(getattr(comp, field).title())
+        _set_row_visible(self._gap_row, enabled)
+        with QSignalBlocker(self._gap):
+            self._gap.setValue(comp.label_gap)
+
+
+class LabelColorSection(InspectorSection):
+    def _build(self) -> None:
+        row, self._color = _make_color_row(
+            "Label color", _LINE_COLOR_OPTIONS,
+            lambda value: self._apply("Label color", lambda s, cid: s.edit_label_setting(cid, "label_color", value)),
+        )
+        self.body.addLayout(row)
+
+    def applies_to(self, comp: Component) -> bool:
+        return not isinstance(comp, ArcComponent)
+
+    def _load(self, comp: Component) -> None:
+        self._color.set_value(comp.label_color)
+
+
+class RectangleTextSection(InspectorSection):
+    title = "Text inside rectangle"
+
+    def _build(self) -> None:
+        self._field = QPlainTextEdit()
+        self._field.setPlaceholderText("Text inside the box")
+        self._field.setFixedHeight(65)
+        self.body.addWidget(self._field)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(_DEBOUNCE_MS)
+        self._timer.timeout.connect(self._commit)
+        self._field.textChanged.connect(self._timer.start)
+        row, self._color = _make_color_row(
+            "Text color", _LINE_COLOR_OPTIONS, lambda value: self._edit("rect_text_color", value),
+        )
+        self.body.addLayout(row)
+
+        self._combos = {}
+        for field, label, choices in (
+            ("rect_text_anchor", "Anchor", tuple(LABEL_DIRECTIONS)),
+            ("rect_text_align", "Align", ("left", "center", "right")),
+        ):
+            row, combo = _make_combo_row(
+                label, [choice.title() for choice in choices],
+                lambda i, name=field, values=choices: self._edit(name, values[i]) if i >= 0 else None,
+            )
+            self.body.addLayout(row)
+            self._combos[field] = combo
+
+    def applies_to(self, comp: Component) -> bool:
+        return isinstance(comp, RectComponent)
+
+    def _load(self, comp: RectComponent) -> None:
+        if not self._field.hasFocus():
+            with QSignalBlocker(self._field):
+                self._field.setPlainText(comp.rect_text)
+        self._color.set_value(comp.rect_text_color)
+        for field, combo in self._combos.items():
+            _set_combo(combo, getattr(comp, field).title())
+
+    def _commit(self) -> None:
+        self._edit("rect_text", self._field.toPlainText().strip())
+
+    def _edit(self, name: str, value: str) -> None:
+        self._apply(self.title, lambda s, cid: s.edit_label_setting(cid, name, value))
 
 
 class NodeTextSection(LabelTextSection):
@@ -1022,6 +1099,8 @@ class TextContentSection(LabelTextSection):
 
     def _load(self, comp: Component) -> None:
         self._load_placement(comp)
+        self._title_label.setText("Label" if comp.kind == "rect" else self.title)
+        self._field.setPlaceholderText("Rectangle label" if comp.kind == "rect" else "Your text here")
         # Same focus guard as OptionsSection: don't clobber in-progress typing.
         if not self._field.hasFocus():
             self._field.blockSignals(True)
@@ -1383,6 +1462,51 @@ class ArcSection(InspectorSection):
         self._apply("Edit arc", lambda scene, cid: scene.edit_arc(cid, field, value))
 
 
+class ResistorSection(InspectorSection):
+    title = "Resistor"
+
+    def _build(self) -> None:
+        self._rows = {}
+        for name, (label, low, high, default, units, _) in resistors.SETTINGS.items():
+            if units == 1:
+                row = QHBoxLayout()
+                row.addWidget(QLabel(label))
+                spin = QSpinBox()
+                spin.setRange(low, high)
+                row.addWidget(spin, 1)
+            else:
+                row, spin = _make_double_spin_row(label, low, high, 0.05, 3, default)
+            if name == "resistor_width":
+                spin.setToolTip("Body width as a fraction of the CircuiTikZ reference length")
+            elif name == "resistor_wiper":
+                spin.setToolTip("Position along the body from 0 (start) to 1 (end)")
+            spin.setKeyboardTracking(False)
+            spin.valueChanged.connect(
+                lambda value, field=name, factor=units: self._edit(field, round(value * factor)),
+            )
+            self.body.addLayout(row)
+            self._rows[name] = row, spin
+
+    def applies_to(self, comp: Component) -> bool:
+        return comp.kind in resistors.KINDS
+
+    def _load(self, comp: Component) -> None:
+        fields = resistors.fields(comp.kind)
+        for name, (row, spin) in self._rows.items():
+            _set_row_visible(row, name in fields)
+            with QSignalBlocker(spin):
+                current = resistors.value(comp, name)
+                spin.setValue(int(current) if isinstance(spin, QSpinBox) else current)
+
+    def flush_pending_edits(self) -> None:
+        if self._comp_ids:
+            for _, spin in self._rows.values():
+                spin.interpretText()
+
+    def _edit(self, name: str, value: int) -> None:
+        self._apply(self.title, lambda scene, cid: scene.set_component_param(cid, name, value))
+
+
 class FillBorderSection(InspectorSection):
     """Edit the appearance fields supported by the selected components."""
 
@@ -1404,6 +1528,12 @@ class FillBorderSection(InspectorSection):
             "Fill", _FILL_OPTIONS, lambda _v: self._timer.start()
         )
         self.body.addLayout(self._fill_row)
+
+        self._opacity_row, self._opacity = _make_double_spin_row(
+            "Fill opacity", 0, 1, 0.05, 2, 1,
+            lambda v: self._apply("Fill opacity", lambda s, cid: s.edit_label_setting(cid, "fill_opacity", v)),
+        )
+        self.body.addLayout(self._opacity_row)
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -1428,6 +1558,10 @@ class FillBorderSection(InspectorSection):
         return comps
 
     def _load(self, comp: Component) -> None:
+        _set_row_visible(self._opacity_row, isinstance(comp, RectComponent))
+        if isinstance(comp, RectComponent):
+            with QSignalBlocker(self._opacity):
+                self._opacity.setValue(comp.fill_opacity)
         comps = [(c, self._capabilities(c, self._scene)) for c in self._bound(comp)]
         fields = (
             ("line_style", self._ls_row),
@@ -2295,11 +2429,14 @@ class PropertiesPanel(QWidget):
             PathLengthSection(),
             TextContentSection(),
             BipoleLabelSection(),
+            LabelColorSection(),
+            RectangleTextSection(),
             VariantSection(),
             SevenSegmentSection(),
             ParamSection(),
             FontSection(),
             ArcSection(),
+            ResistorSection(),
             FillBorderSection(),
             WireConnectionsSection(),
             StrokeWidthSection(),

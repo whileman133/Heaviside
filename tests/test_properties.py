@@ -962,14 +962,18 @@ def test_terminal_and_rectangle_label_placement(_app, tmp_path):
         section.bind(comp, scene)
         _, anchor = section._placement["label_anchor"]
         _, position = section._placement["label_position"]
-        assert anchor.currentText() == position.currentText() == "Center"
-        assert {anchor.itemText(i).lower() for i in range(anchor.count())} == LABEL_DIRECTIONS.keys()
+        assert anchor.currentText() == "Auto"
+        assert position.currentText() == "Center"
+        assert {anchor.itemText(i).lower() for i in range(anchor.count())} == {*LABEL_DIRECTIONS, "auto"}
         anchor.setCurrentText("North West")
         position.setCurrentText("South East")
+        section._gap.setValue(0)
         assert comp.label_anchor == "north west"
         assert comp.label_position == "south east"
-        scene.undo()
+        scene.undo()  # gap
+        scene.undo()  # position
         assert comp.label_position == "center"
+        scene.redo()
         scene.redo()
         if kind == "rect":
             rect = comp
@@ -1033,3 +1037,90 @@ def test_seven_segment_controls_drive_export_and_canvas(_app, tmp_path):
     path = tmp_path / "display.hv"
     save(scene.schematic, path)
     assert "seven segment bits=0011101 dot none box off" in generate(load(path))
+
+
+def test_resistor_controls_move_a_connected_wiper_and_round_trip(_app, tmp_path):
+    from app.canvas.scene import SchematicScene
+    from app.codegen.circuitikz import generate
+    from app.schematic.io import load, save
+    from app.schematic.model import component_pin_positions
+    from app.ui.properties import ResistorSection
+
+    scene = SchematicScene()
+    placed = scene.place_component("pR", (0, 0))
+    comp = scene._component_by_id(placed.id)
+    wiper = component_pin_positions(comp)[2]
+    scene.add_wire([wiper, (wiper[0], -2)])
+    section = ResistorSection()
+    section.bind(comp, scene)
+    for name, value in (("width", 0.5), ("scale", 1.5), ("zigs", 4), ("wiper", 0.25)):
+        section._rows[f"resistor_{name}"][1].setValue(value)
+
+    pins = component_pin_positions(comp)
+    assert pins[:2] == [(0, 0), (2, 0)]
+    assert pins[2] == pytest.approx((0.7375, -0.84))
+    assert scene.schematic.wires[0].points[0] == pins[2]
+    scene.undo()
+    assert scene.schematic.wires[0].points[0] == pytest.approx((1, -0.84))
+    scene.redo()
+    path = tmp_path / "resistor.hv"
+    save(scene.schematic, path)
+    source = generate(load(path))
+    assert "to[pR, resistors/width=0.5, resistors/scale=1.5, resistors/zigs=4, wiper pos=0.25," in source
+    assert f"(node_{comp.id[:8]}.wiper)" in source
+
+
+def test_label_color_gap_and_rectangle_text_round_trip(_app, tmp_path):
+    from app.canvas.scene import SchematicScene
+    from app.codegen.circuitikz import generate
+    from app.components.style import tikz_rgb_color
+    from app.schematic.io import load, save
+    from app.ui.properties import LabelColorSection, NodeTextSection, RectangleTextSection
+
+    scene = SchematicScene()
+    rect = scene.place_component("rect", (0, 0), options="Outside", span_override=(5, 4))
+    node = scene.place_component("ocirc", (7, 0))
+    resistor = scene.place_component("R", (0, 6), options=r"l=$4\Omega$")
+    color = tikz_rgb_color(97, 53, 131)
+
+    rect_text = RectangleTextSection()
+    rect_text.bind(scene._component_by_id(rect.id), scene)
+    rect_text._field.setPlainText("Inside\nSecond line")
+    rect_text.flush_pending_edits()
+    rect_text._combos["rect_text_anchor"].setCurrentText("South")
+    rect_text._combos["rect_text_align"].setCurrentText("Right")
+    rect_text._color.setCurrentText("Blue")
+    rect_text._color.activated.emit(rect_text._color.currentIndex())
+    scene.edit_label_placement(rect.id, "label_position", "west")
+    scene.edit_label_setting(rect.id, "label_gap", 1)
+    scene.set_fill_color(rect.id, "gray!15")
+    scene.edit_label_setting(rect.id, "fill_opacity", 0.2)
+
+    node_text = NodeTextSection()
+    node_text.bind(scene._component_by_id(node.id), scene)
+    node_text._placement["label_position"][1].setCurrentText("East")
+    node_text._gap.setValue(0.4)
+    scene.edit_component_node_text(node.id, "$V$")
+    scene.set_line_color(node.id, "green")
+
+    label_color = LabelColorSection()
+    for placed in (node, rect, resistor):
+        comp = scene._component_by_id(placed.id)
+        label_color.bind(comp, scene)
+        label_color._color.set_value(color)
+        label_color._color.valueChanged.emit(color)
+
+    path = tmp_path / "labels.hv"
+    save(scene.schematic, path)
+    loaded = load(path)
+    src = generate(loaded, y_flip=True)
+    assert r"fill=gray!15, fill opacity=0.2" in src
+    assert rf"\textcolor{color}{{Outside}}" in src
+    assert r"node[anchor=south, align=right, text width=" in src
+    assert r"{\textcolor{blue}{Inside}\\ \textcolor{blue}{Second line}}" in src
+    assert r"\begin{scope}" in src and r"\clip" in src
+    assert "node[anchor=west] at ([shift=" in src
+    assert "node[ocirc, color=green]" in src
+    assert f"[shift={{(0.40cm,0cm)}}]node_{node.id[:8]}.east" in src
+    assert rf"\textcolor{color}{{$V$}}" in src
+    assert rf"l={{\textcolor{color}{{$4\Omega$}}}}" in src
