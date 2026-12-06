@@ -14,6 +14,7 @@ rest of the app never touches raw string keys.  It accepts an optional
 from __future__ import annotations
 
 import json
+from os.path import expanduser
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, QStandardPaths, Qt
@@ -49,6 +50,7 @@ _KEY_AUTO_PDF = "export/auto_pdf_on_save"
 _KEY_AUTO_EPS = "export/auto_eps_on_save"
 _KEY_AUTO_SVG = "export/auto_svg_on_save"
 _KEY_AUTO_PNG = "export/auto_png_on_save"
+_KEY_SAVE_DIRECTORY = "export/default_save_directory"
 _KEY_PNG_DPI = "export/png_dpi"
 
 #: Default raster resolution for PNG copy/export — 300 dpi is publication grade.
@@ -134,6 +136,14 @@ class Preferences:
 
     def __init__(self, settings: QSettings | None = None) -> None:
         self._settings = settings if settings is not None else QSettings()
+
+    @property
+    def default_save_directory(self) -> str:
+        return self._settings.value(_KEY_SAVE_DIRECTORY, "", type=str)
+
+    @default_save_directory.setter
+    def default_save_directory(self, value: str) -> None:
+        self._settings.setValue(_KEY_SAVE_DIRECTORY, value)
 
     # -- Auto-export on save -------------------------------------------------
 
@@ -366,27 +376,36 @@ class PreferencesDialog(QDialog):
             page_layout.addStretch(1)
             return page
 
+        destination = QGroupBox("Default save directory")
+        destination_row = QHBoxLayout(destination)
+        self._save_directory = QLineEdit(prefs.default_save_directory)
+        self._save_directory.setPlaceholderText("Use the usual save locations")
+        destination_row.addWidget(self._save_directory, 1)
+        browse = QPushButton("Browse…")
+        browse.clicked.connect(self._browse_save_directory)
+        destination_row.addWidget(browse)
+
         group = QGroupBox("Auto-export on save")
         group_layout = QVBoxLayout(group)
         group_layout.setSpacing(6)
 
-        self._chk_tex = QCheckBox("Export a TeX snippet next to the schematic file")
+        self._chk_tex = QCheckBox("Export a TeX snippet")
         self._chk_tex.setChecked(prefs.auto_export_tex)
         group_layout.addWidget(self._chk_tex)
 
-        self._chk_pdf = QCheckBox("Export a PDF next to the schematic file")
+        self._chk_pdf = QCheckBox("Export a PDF")
         self._chk_pdf.setChecked(prefs.auto_export_pdf)
         group_layout.addWidget(self._chk_pdf)
 
-        self._chk_eps = QCheckBox("Export an EPS next to the schematic file")
+        self._chk_eps = QCheckBox("Export an EPS")
         self._chk_eps.setChecked(prefs.auto_export_eps)
         group_layout.addWidget(self._chk_eps)
 
-        self._chk_svg = QCheckBox("Export an SVG next to the schematic file")
+        self._chk_svg = QCheckBox("Export an SVG")
         self._chk_svg.setChecked(prefs.auto_export_svg)
         group_layout.addWidget(self._chk_svg)
 
-        self._chk_png = QCheckBox("Export a PNG next to the schematic file")
+        self._chk_png = QCheckBox("Export a PNG")
         self._chk_png.setChecked(prefs.auto_export_png)
         group_layout.addWidget(self._chk_png)
 
@@ -491,7 +510,7 @@ class PreferencesDialog(QDialog):
             edit.textChanged.connect(lambda _t="", n=name: self._update_tool_status(n))
             self._update_tool_status(name)
 
-        tabs.addTab(_page(group), "Export")
+        tabs.addTab(_page(destination, group), "Export")
         tabs.addTab(_page(render_group), "Appearance")
         tabs.addTab(self._build_shortcuts_tab(), "Shortcuts")
         tabs.addTab(_page(tools_group), "Tools")
@@ -613,6 +632,13 @@ class PreferencesDialog(QDialog):
             mapping[key] = kind
         return mapping, None
 
+    def _browse_save_directory(self) -> None:
+        directory = QFileDialog.getExistingDirectory(
+            self, "Default save directory", self._save_directory.text(),
+        )
+        if directory:
+            self._save_directory.setText(directory)
+
     def _browse_tool(self, name: str) -> None:
         """Pick an executable for tool *name* via a file dialog."""
         start = self._tool_edits[name].text().strip()
@@ -644,6 +670,14 @@ class PreferencesDialog(QDialog):
         if error is not None:
             QMessageBox.warning(self, "Invalid shortcut", error)
             return
+        directory = self._save_directory.text().strip()
+        if directory:
+            folder = Path(expanduser(directory)).absolute()
+            if not folder.is_dir():
+                QMessageBox.warning(self, "Invalid save directory", "Choose an existing directory.")
+                return
+            directory = str(folder)
+        self._prefs.default_save_directory = directory
         self._prefs.component_shortcuts = shortcuts
         self._prefs.auto_export_tex = self._chk_tex.isChecked()
         self._prefs.auto_export_pdf = self._chk_pdf.isChecked()

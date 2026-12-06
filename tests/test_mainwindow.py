@@ -1390,3 +1390,32 @@ def test_paste_action_starts_cursor_follow_placement(tmp_path):
     assert scene._mode == Mode.PLACE
     assert len(scene._paste_ghosts) == 1               # ghost for the copied component
     assert len(scene._schematic.components) == before  # nothing committed until a click
+
+
+def test_default_save_directory_routes_dialogs_but_not_automatic_export(tmp_path, monkeypatch):
+    """The preference only seeds the file dialogs. Automatic exports stay beside
+    the schematic, so an \\includegraphics next to it keeps updating and two
+    same-named schematics never overwrite each other's exports."""
+    from PySide6.QtWidgets import QFileDialog
+
+    win = _win(tmp_path)
+    folder = tmp_path / "Exports"
+    folder.mkdir()
+    win._prefs.default_save_directory = str(folder)
+    _all_auto_export_off(win)
+    win._prefs.auto_export_tex = True
+    paths = []
+
+    def select(_parent, title, suggestion, _filter):
+        paths.append(suggestion)
+        return (str(tmp_path / "chosen.hv"), "") if title == "Save Schematic" else ("", "")
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", select)
+    assert win._on_save_as()
+    win._on_export_tex()
+    _wait_auto_export(win)
+    assert paths == [str(folder), str(folder / "chosen.tex")]
+    assert (tmp_path / "chosen.tex").is_file()
+    assert not (folder / "chosen.tex").exists()
+    assert win._current_path == tmp_path / "chosen.hv"
+    win.close()

@@ -275,6 +275,76 @@ def is_thick(stroke_width: float) -> bool:
     return stroke_width >= _THICK_THRESHOLD
 
 
+def _resistor_zigzags(path: QPainterPath, count: int) -> QPainterPath:
+    """Replace the last subpath when it is CircuiTikZ's three-cycle zigzag."""
+    end = path.elementCount()
+    if end < 8:
+        return path
+    points = [path.elementAt(i) for i in range(end - 8, end)]
+    if not (points[0].isMoveTo() and all(p.isLineTo() for p in points[1:])
+            and abs(points[0].y - points[-1].y) < 0.01
+            and all((a.y - points[0].y) * (b.y - points[0].y) < 0
+                    for a, b in zip(points[1:-2], points[2:-1]))):
+        return path
+
+    result = QPainterPath()
+    for i in range(end - 8):
+        point = path.elementAt(i)
+        if point.isMoveTo():
+            result.moveTo(point.x, point.y)
+        elif point.isLineTo():
+            result.lineTo(point.x, point.y)
+        else:
+            return path  # Only the straight LDR stubs can precede the zigzag.
+    first, crest, trough, last = points[0], points[1], points[2], points[-1]
+    left = crest.x - (trough.x - crest.x) / 2
+    right = points[-2].x + (trough.x - crest.x) / 2
+    result.moveTo(first.x, first.y)
+    for i in range(2 * count):
+        x = left + (right - left) * (2 * i + 1) / (4 * count)
+        result.lineTo(x, crest.y if i % 2 == 0 else trough.y)
+    result.lineTo(last.x, last.y)
+    return result
+
+
+@lru_cache(maxsize=512)
+def resistor_paths(kind: str, span: float, sx: float, sy: float, wiper: float,
+                   zigs: int, *, filled: bool) -> tuple[SymbolPath, ...]:
+    """Resize native resistor paths about the body centre and keep leads fixed."""
+    paths = symbol_paths(kind, filled=filled)
+    center = span / 2
+    transform = QTransform().translate(center, 0).scale(sx, sy).translate(-center, 0)
+    result = []
+    for sym in paths:
+        path = sym.path
+        bounds = path.boundingRect()
+        if bounds.height() < 0.01 and abs(bounds.top()) < 0.01 and bounds.width() > span - 0.1:
+            # Both axial leads are a single path containing two subpaths.
+            leads = QPainterPath()
+            for i in range(path.elementCount()):
+                point = path.elementAt(i)
+                x = point.x if min(abs(point.x), abs(point.x - span)) < 0.1 else center + (point.x - center) * sx
+                if point.isMoveTo():
+                    leads.moveTo(x, point.y)
+                else:
+                    leads.lineTo(x, point.y)
+            result.append(replace(sym, path=leads))
+            continue
+
+        # A potentiometer's arrow is vertical and centred in the native asset.
+        shifted = wiper if abs(bounds.center().x() - center) < 0.1 and bounds.bottom() < -0.1 else 0
+        if zigs != 3:
+            path = _resistor_zigzags(path, zigs)
+        local = QTransform(transform)
+        if shifted:
+            local *= QTransform.fromTranslate(shifted, 0)
+        if sym.glyph:
+            delta = local.map(bounds.center()) - bounds.center()
+            local = QTransform.fromTranslate(delta.x(), delta.y())
+        result.append(replace(sym, path=local.map(path), clip=local.map(sym.clip) if sym.clip else None))
+    return tuple(result)
+
+
 @lru_cache(maxsize=1024)
 def seven_segment_paths(kind: str, mask: str, *, filled: bool = False) -> tuple[SymbolPath, ...]:
     """Light the requested segments in the native all-off display geometry."""

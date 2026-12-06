@@ -15,7 +15,7 @@ A left panel for picking components, organised as collapsible sections:
 Components are shown as icon-only tiles (a thumbnail rendered from the component's
 own ``ComponentItem``); the display name + kind appear as a hover tooltip rather
 than inline, to keep the panel compact.  A search box at the top (focus with
-``Ctrl+/``) switches to a flat grid of matching components across all categories.
+``Ctrl+F``) switches to a flat grid of matching components across all categories.
 
 Clicking a tile calls ``scene.start_placement(kind)``.
 """
@@ -839,16 +839,16 @@ class ComponentPalette(QWidget):
         outer.setSpacing(4)
 
         self._search = QLineEdit()
-        self._search.setPlaceholderText("Search components…  (Ctrl+/)")
+        self._search.setPlaceholderText("Search components…  (Ctrl+F)")
         self._search.setClearButtonEnabled(True)
         # Click-focus only, so the search box doesn't grab focus at startup and
-        # swallow the palette letter/number hotkeys; Ctrl+/ still focuses it
+        # swallow the palette letter/number hotkeys; Ctrl+F still focuses it
         # (programmatic setFocus works regardless of the click-focus policy).
         self._search.setFocusPolicy(Qt.ClickFocus)
         self._search.setStyleSheet(theme.line_edit_qss())
         self._search.textChanged.connect(self._on_search)
         outer.addWidget(self._search)
-        focus = QShortcut(QKeySequence("Ctrl+/"), self)
+        focus = QShortcut(QKeySequence("Ctrl+F"), self)
         focus.setContext(Qt.WindowShortcut)
         focus.activated.connect(self._search.setFocus)
 

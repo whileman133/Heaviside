@@ -1331,7 +1331,8 @@ class MainWindow(QMainWindow):
         exported snippet may be compiled elsewhere — so a file from an untrusted
         source deserves a review prompt. Returns True when a warning was shown.
         """
-        fields = [c.options for c in schematic.components]
+        fields = [text for c in schematic.components
+                  for text in (c.options, c.node_text, getattr(c, "rect_text", ""))]
         for w in schematic.wires:
             fields += [w.start_label, w.end_label, w.mid_label]
         if not any(contains_dangerous_latex(f or "") for f in fields):
@@ -1438,11 +1439,20 @@ class MainWindow(QMainWindow):
             return self._on_save_as()
         return self._do_save(self._current_path)
 
+    def _save_directory(self) -> Path | None:
+        value = self._prefs.default_save_directory
+        directory = Path(value) if value else None
+        return directory if directory is not None and directory.is_dir() else None
+
+    def _save_suggestion(self, filename: str = "") -> str:
+        directory = self._save_directory()
+        return str(directory / filename) if directory is not None else filename
+
     def _on_save_as(self) -> bool:
         """Prompt for a path and save. Returns False when cancelled or failed."""
         self._flush_inspector_edits()
         path, _ = QFileDialog.getSaveFileName(
-            self, "Save Schematic", "", "Heaviside Schematics (*.hv);;All Files (*)"
+            self, "Save Schematic", self._save_suggestion(), "Heaviside Schematics (*.hv);;All Files (*)"
         )
         if not path:
             return False
@@ -1869,7 +1879,7 @@ class MainWindow(QMainWindow):
 
         default_name = (self._current_path.stem if self._current_path else "untitled") + ".tex"
         path, _ = QFileDialog.getSaveFileName(
-            self, "Export to TeX", default_name, "LaTeX Source (*.tex);;All Files (*)"
+            self, "Export to TeX", self._save_suggestion(default_name), "LaTeX Source (*.tex);;All Files (*)"
         )
         if not path:
             return
@@ -1922,7 +1932,7 @@ class MainWindow(QMainWindow):
             return
         default_name = (self._current_path.stem if self._current_path else "untitled") + ".pdf"
         path, _ = QFileDialog.getSaveFileName(
-            self, "Export to PDF", default_name, "PDF Document (*.pdf);;All Files (*)"
+            self, "Export to PDF", self._save_suggestion(default_name), "PDF Document (*.pdf);;All Files (*)"
         )
         if not path:
             return
@@ -1950,7 +1960,7 @@ class MainWindow(QMainWindow):
             return
         default_name = (self._current_path.stem if self._current_path else "untitled") + ".eps"
         path, _ = QFileDialog.getSaveFileName(
-            self, "Export to EPS", default_name, "EPS Image (*.eps);;All Files (*)"
+            self, "Export to EPS", self._save_suggestion(default_name), "EPS Image (*.eps);;All Files (*)"
         )
         if not path:
             return
@@ -1978,7 +1988,7 @@ class MainWindow(QMainWindow):
             return
         default_name = (self._current_path.stem if self._current_path else "untitled") + ".svg"
         path, _ = QFileDialog.getSaveFileName(
-            self, "Export to SVG", default_name, "SVG Image (*.svg);;All Files (*)"
+            self, "Export to SVG", self._save_suggestion(default_name), "SVG Image (*.svg);;All Files (*)"
         )
         if not path:
             return
@@ -2006,7 +2016,7 @@ class MainWindow(QMainWindow):
             return
         default_name = (self._current_path.stem if self._current_path else "untitled") + ".png"
         path, _ = QFileDialog.getSaveFileName(
-            self, "Export to PNG", default_name, "PNG Image (*.png);;All Files (*)"
+            self, "Export to PNG", self._save_suggestion(default_name), "PNG Image (*.png);;All Files (*)"
         )
         if not path:
             return
@@ -2220,7 +2230,7 @@ _HELP_SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
         ("Esc",          "Cancel placing/wiring and return to the Select tool."),
     ]),
     ("Component palette", [
-        ("Ctrl+/",       "Focus the palette search box."),
+        ("Ctrl+F",       "Focus the palette search box."),
         ("Letter keys",  "Place a component by its key — from the Select tool, or "
                          "while a ghost is up (pressing another key swaps the kind). "
                          "Defaults: r/c/l/d=resistor/capacitor/inductor/diode, "

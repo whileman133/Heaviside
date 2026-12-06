@@ -80,8 +80,13 @@ import re
 from typing import NamedTuple
 
 from app.components import library as _library
+from app.components import resistors
 from app.components.model import (
     LABEL_DIRECTIONS,
+    RECT_TEXT_PADDING_PT,
+    facing_label_anchor,
+    label_anchor_for,
+    label_gap_offset,
     POSITIONABLE_LABEL_KINDS,
     ArcComponent,
     BipoleComponent,
@@ -95,6 +100,8 @@ from app.components.registry import REGISTRY
 from app.components.shapes import symbol_style
 from app.components.style import (
     balance_braces,
+    color_label,
+    color_path_labels,
     compose_style_options,
     protect_label_values,
     split_top_level,
@@ -779,7 +786,7 @@ def _two_terminal_line(
     coord0 = _ref(x0, y0)
     coord1 = _ref(x1, y1)
 
-    label_str = _label_args(comp)
+    label_str = color_path_labels(_label_args(comp), comp.label_color)
     appearance = _symbol_style_opts(comp, document_style)
     terminals = ""
     if appearance:
@@ -793,7 +800,7 @@ def _two_terminal_line(
     # reflection, so off-axis features (an LED's emission arrows, a voltage
     # label's side) land where the canvas Flip-X puts them at every rotation.
     # The canvas resolves a single path geometry variant in definition order.
-    opts = [tikz_kind, *variant_opts[:1]]
+    opts = [tikz_kind, *variant_opts[:1], *resistors.tikz_options(comp)]
     if comp.invert and _library.supports_invert(comp):
         opts.append("invert")
     _eo = _custom_extra_options(comp)   # custom component appearance options
@@ -1108,6 +1115,17 @@ def _node_label(comp: Component, node_id: str, text: str) -> str:
     position = "text"
     if comp.kind in POSITIONABLE_LABEL_KINDS and comp.label_position != "center":
         position = comp.label_position
+    reference = f"{node_id}.{position}"
+    if position != "text":
+        horizontal, vertical, rotation = _node_orientation(comp)
+        dx, dy = label_gap_offset(position, 1.0)
+        dx, dy = _rotate((dx, -dy), rotation)
+        dx, dy = (-dx if horizontal else dx), (-dy if vertical else dy)
+        if comp.label_anchor == "auto":
+            anchor = facing_label_anchor(dx, -dy)
+        if comp.label_gap:
+            reference = (f"[shift={{({_fmt(dx * comp.label_gap)}cm,"
+                         f"{_fmt(dy * comp.label_gap)}cm)}}]{reference}")
     options = f"anchor={anchor}"
     colours = {}
     for option in split_top_level(_label_args(comp)):
@@ -1116,9 +1134,9 @@ def _node_label(comp: Component, node_id: str, text: str) -> str:
             colours[key.strip()] = value.strip()
     _, line_color, _ = symbol_style(comp)
     text_color = colours.get("text") or line_color or colours.get("color")
-    if text_color:
+    if text_color and not comp.label_color:
         options += f", text={text_color}"
-    return f"node[{options}] at ({node_id}.{position}) {{{text}}}"
+    return f"node[{options}] at ({reference}) {{{text}}}"
 
 
 def _node_command(comp: Component, y_fn=lambda y: y, style: list[str] = (),
@@ -1328,6 +1346,8 @@ def _drawing_component_lines(comp: Component, y_fn, *, y_flip: bool) -> list[str
         tl = _centered_text_line(comp, y_fn)
         if tl:
             out.append("  " + tl)
+        if comp.rect_text:
+            out.append("  " + _rectangle_inside_text(comp, y_fn))
     elif isinstance(comp, CircleComponent):
         out.append("  " + _circle_line(comp, y_fn))
         tl = _centered_text_line(comp, y_fn)
@@ -1546,7 +1566,7 @@ def _text_node_line(comp: "TextNodeComponent", y_fn=lambda y: y) -> str:
     x, y = comp.position
     # Brace-balance: a stray unmatched ``}`` must not escape the node's {…}
     # argument and inject raw TeX into the document (see balance_braces).
-    text = balance_braces(comp.options)
+    text = color_label(balance_braces(comp.options), comp.label_color)
 
     opts = _font_opts_bracket(comp)
 
@@ -1582,6 +1602,8 @@ def _rect_line(comp: Component, y_fn=lambda y: y) -> str:
         line_style=comp.line_style,
         line_color=comp.line_color,
     )
+    if comp.fill_color and comp.fill_opacity != 1:
+        style += f", fill opacity={_fmt(comp.fill_opacity)}"
     style_arg = f"[{style}]" if style else ""
 
     return (
@@ -1601,20 +1623,52 @@ def _centered_text_line(comp: Component, y_fn=lambda y: y) -> str | None:
     text = comp.options
     if not text:
         return None
-    text = balance_braces(text)  # contain a stray ``}`` inside the {…} argument
-    defn = REGISTRY[comp.kind]
-    x1, y1 = comp.position
-    so = comp.span_override if comp.span_override is not None else defn.default_span
-    dx, dy = so
-    fx, fy = LABEL_DIRECTIONS[comp.label_position] if comp.kind == "rect" else (0.5, 0.5)
-    cx = min(x1, x1 + dx) + abs(dx) * fx
-    first_y, last_y = y_fn(y1), y_fn(y1 + dy)
-    cy = max(first_y, last_y) - abs(last_y - first_y) * fy
+    text = color_label(balance_braces(text), comp.label_color)
+    x, y, width, height = _box_bounds(comp, y_fn)
+    position = comp.label_position if comp.kind == "rect" else "center"
+    fx, fy = LABEL_DIRECTIONS[position]
+    dx, dy = label_gap_offset(position, comp.label_gap)
+    cx, cy = x + width * fx + dx, y - height * fy - dy
     opts = _font_opts_bracket(comp)
-    if comp.kind == "rect" and comp.label_anchor != "center":
+    anchor = label_anchor_for(comp.label_anchor, position) if comp.kind == "rect" else "center"
+    if anchor != "center":
         font = f", {opts[1:-1]}" if opts else ""
-        opts = f"[anchor={comp.label_anchor}{font}]"
+        opts = f"[anchor={anchor}{font}]"
     return rf"\node{opts} at ({_fmt(cx)},{_fmt(cy)}) {{{text}}};"
+
+
+def _box_bounds(comp: Component, y_fn) -> tuple[float, float, float, float]:
+    x, y = comp.position
+    dx, dy = comp.span_override or REGISTRY[comp.kind].default_span
+    first_y, last_y = y_fn(y), y_fn(y + dy)
+    return min(x, x + dx), max(first_y, last_y), abs(dx), abs(last_y - first_y)
+
+
+def _rectangle_inside_text(comp: RectComponent, y_fn) -> str:
+    anchor = comp.rect_text_anchor
+    fx, fy = LABEL_DIRECTIONS[anchor]
+    x, y, width, height = _box_bounds(comp, y_fn)
+    # TikZ's text width excludes both sides of inner sep (TeX pt per cm).
+    text_width = max(0.01, width - 2 * RECT_TEXT_PADDING_PT / (72.27 / 2.54))
+    align = comp.rect_text_align
+    font = _font_opts_bracket(comp)
+    opts = [f"anchor={anchor}", f"align={align}", f"text width={_fmt(text_width)}cm",
+            f"inner sep={RECT_TEXT_PADDING_PT}pt", "outer sep=0pt"]
+    if font:
+        opts.append(font[1:-1])
+    # ``\\{}``, not ``\\ ``: ``\\`` skips spaces looking for an optional
+    # ``[<length>]``, so a line starting with ``[`` would not compile. An empty
+    # line becomes a ``\strut`` because ``\\`` cannot end an empty line.
+    text = r"\\{}".join(
+        color_label(balance_braces(line), comp.rect_text_color) or r"\strut"
+        for line in comp.rect_text.splitlines()
+    )
+    return "\n  ".join((
+        r"\begin{scope}",
+        rf"\clip ({_fmt(x)},{_fmt(y)}) rectangle ({_fmt(x + width)},{_fmt(y - height)});",
+        rf"\node[{', '.join(opts)}] at ({_fmt(x + width * fx)},{_fmt(y - height * fy)}) {{{text}}};",
+        r"\end{scope}",
+    ))
 
 
 def _circle_line(comp: Component, y_fn=lambda y: y) -> str:
@@ -1683,7 +1737,7 @@ def _bipole_node_line(comp: "BipoleComponent", y_fn=lambda y: y) -> str:
     rotate_opt = f", rotate={tikz_rot}" if tikz_rot else ""
 
     m = re.search(r'\bt\s*=\s*([^,]+)', comp.options)
-    label = balance_braces(m.group(1).strip()) if m else ""
+    label = color_label(balance_braces(m.group(1).strip()), comp.label_color) if m else ""
 
     fs = comp.font_size
     leading = round(fs * 1.2, 1)
@@ -1737,7 +1791,7 @@ def _node_text_arg(comp: Component) -> str:
     """The brace-balanced text for a node-style component's trailing ``{…}`` slot
     (``comp.node_text``). Brace-balanced so an unmatched ``}`` cannot escape the
     ``{…}`` group (LaTeX-injection containment, §7.3). Empty string when unset."""
-    return balance_braces(comp.node_text) if comp.node_text else ""
+    return color_label(balance_braces(comp.node_text), comp.label_color)
 
 
 def _label_args(comp: Component) -> str:

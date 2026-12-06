@@ -1223,14 +1223,14 @@ def test_plain_component_default_z_order_omitted(tmp_path: Path) -> None:
 
 def test_format_version_roundtrips_and_old_versions_load(tmp_path: Path) -> None:
     """Current format is written and older versions remain readable."""
-    assert _FORMAT_VERSION == "0.14"
+    assert _FORMAT_VERSION == "0.15"
     p = tmp_path / "v.hv"
     save(_empty_schematic(), p)
     assert json.loads(p.read_text(encoding="utf-8"))["version"] == _FORMAT_VERSION
     assert load(p).version == _FORMAT_VERSION
 
     for old in ("0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "0.10",
-                "0.11", "0.12", "0.13"):
+                "0.11", "0.12", "0.13", "0.14"):
         q = tmp_path / f"v{old}.hv"
         q.write_text(
             json.dumps({"version": old, "name": "old",

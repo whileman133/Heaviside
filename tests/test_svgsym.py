@@ -235,3 +235,30 @@ def test_symbol_path_carries_clip(monkeypatch) -> None:
         assert paths[1].clip is None
     finally:
         S.symbol_paths.cache_clear()
+
+
+def test_resistor_paths_scale_the_body_and_keep_the_leads() -> None:
+    """Width scales the zigzag about the centre, the zigzag count changes the
+    number of teeth, and the axial leads still reach both terminals."""
+    from app.canvas.style import GRID_PX
+    from app.canvas.svgsym import resistor_paths
+
+    span = 2 * GRID_PX
+    (lead, body), (new_lead, new_body) = symbol_paths("R"), resistor_paths(
+        "R", span, 1.5, 1.0, 0.0, 5, filled=False)
+    assert new_lead.path.boundingRect() == lead.path.boundingRect()
+    old, new = body.path.boundingRect(), new_body.path.boundingRect()
+    assert new.width() == pytest.approx(old.width() * 1.5, rel=1e-3)
+    assert new.center().x() == pytest.approx(span / 2, abs=0.01)
+    # moveTo + one line per half-cycle + the closing line.
+    assert body.path.elementCount() == 2 + 2 * 3
+    assert new_body.path.elementCount() == 2 + 2 * 5
+
+
+def test_resistor_paths_default_settings_match_the_native_asset() -> None:
+    from app.canvas.style import GRID_PX
+    from app.canvas.svgsym import resistor_paths
+
+    native = symbol_paths("R")
+    same = resistor_paths("R", 2 * GRID_PX, 1.0, 1.0, 0.0, 3, filled=False)
+    assert [p.path for p in same] == [p.path for p in native]

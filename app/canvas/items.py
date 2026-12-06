@@ -64,11 +64,17 @@ from app.canvas.svgsym import (
     dash_for_pen,
     effective_color,
     is_thick,
+    resistor_paths,
     seven_segment_paths,
     symbol_paths,
 )
+from app.components import resistors
 from app.components.model import (
     LABEL_DIRECTIONS,
+    RECT_TEXT_PADDING_PT,
+    facing_label_anchor,
+    label_anchor_for,
+    label_gap_offset,
     POSITIONABLE_LABEL_KINDS,
     seven_segment_display,
     seven_segment_mask,
@@ -706,7 +712,7 @@ class _SlotLabel(QGraphicsItem):
             return
         parent = self.parentItem()
         color = parent._label_color() if hasattr(parent, "_label_color") else QColor(style.COLOR_NORMAL)
-        if self is getattr(parent, "_node_text_item", None):
+        if self is getattr(parent, "_node_text_item", None) and not parent.component.label_color:
             color = parent._symbol_ink()
         painter.setRenderHint(QPainter.Antialiasing, True)
         # Axis-centred labels (e.g. the voltage annotation) sit on top of the
@@ -1010,6 +1016,12 @@ class ComponentItem(QGraphicsItem):
         nd = (library.seven_segment_record(self._component) or library.accessory_record(self._component)
               or library.param_n_data(self._component))
         bbox = tuple(nd["bbox"]) if nd else self._defn.bbox
+        sx, sy, _ = resistors.body_transform(self._component)
+        if (sx, sy) != (1.0, 1.0):
+            x0, y0, x1, y1 = bbox
+            center = self._defn.default_span[0] / 2
+            bbox = (min(x0, center + (x0 - center) * sx), min(y0, y0 * sy),
+                    max(x1, center + (x1 - center) * sx), max(y1, y1 * sy))
         if self._component.invert and library.supports_invert(self._component):
             x0, y0, x1, y1 = bbox
             span = self._defn.default_span[0]
@@ -1375,6 +1387,9 @@ class ComponentItem(QGraphicsItem):
         if comp.kind in POSITIONABLE_LABEL_KINDS and comp.label_position != "center":
             positions = _library.load_library()[comp.kind].get("label_positions", {})
             tx, ty = positions.get(comp.label_position, (tx, ty))
+        if comp.kind in POSITIONABLE_LABEL_KINDS:
+            gx, gy = label_gap_offset(comp.label_position, comp.label_gap)
+            tx, ty = tx + gx, ty + gy
         dx, dy = self._node_side_offset_px()
         return self.transform().map(QPointF(tx * GRID_PX + dx, ty * GRID_PX + dy))
 
@@ -1458,7 +1473,8 @@ class ComponentItem(QGraphicsItem):
         """
         t = self.transform()  # rotation + mirror (no translation)
         inv, _ = t.inverted()
-        x0, y0, x1, y1 = self._defn.bbox
+        x0, y0, x1, y1 = (self._instance_bbox() if self._component.kind in resistors.KINDS
+                          else self._defn.bbox)
 
         # Centre and lead axis from the *actual* terminals (tracks resize).
         p0, p1 = self._lead_terminals_local()
@@ -1543,7 +1559,12 @@ class ComponentItem(QGraphicsItem):
         which CircuiTikZ west-anchors at the text anchor."""
         comp = self._component
         if _library.separate_node_label(comp):
-            return LABEL_DIRECTIONS[_library.node_label_anchor(comp)]
+            anchor = _library.node_label_anchor(comp)
+            if comp.kind in POSITIONABLE_LABEL_KINDS and comp.label_anchor == "auto":
+                dx, dy = label_gap_offset(comp.label_position, 1.0)
+                direction = self.transform().map(QPointF(dx, dy))
+                anchor = facing_label_anchor(direction.x(), direction.y())
+            return LABEL_DIRECTIONS[anchor]
         if _library.has_chip_pin_numbers(comp.kind):
             return LABEL_DIRECTIONS["center"]
         return None
@@ -1591,7 +1612,11 @@ class ComponentItem(QGraphicsItem):
             return QColor(style.COLOR_GHOST)
         if self._hovered:
             return QColor(style.COLOR_HOVER)
-        return QColor(style.COLOR_NORMAL)
+        return self._custom_label_color(style.COLOR_NORMAL)
+
+    def _custom_label_color(self, fallback: str) -> QColor:
+        color = self._component.label_color
+        return _resolve_tikz_color(color) if color else QColor(fallback)
 
     def _symbol_ink(self) -> QColor:
         state_color = self._body_color()
@@ -1744,7 +1769,17 @@ class ComponentItem(QGraphicsItem):
         plain = symbol_paths(geometry_kind)
         syms = symbol_paths(geometry_kind, filled=True) if _fc else plain
         fill_index = body_fill_index(geometry_kind) if _fc and syms is plain else None
-        fill_path = plain[fill_index] if fill_index is not None else None
+        if self._component.kind in resistors.KINDS:
+            sx, sy, wiper = resistors.body_transform(self._component)
+            zigs = int(resistors.value(self._component, "resistor_zigs"))
+            if geometry_kind.endswith(":european") or "european" in self._component.kind:
+                zigs = 3
+            if (sx, sy, wiper, zigs) != (1.0, 1.0, 0.0, 3):
+                syms = resistor_paths(
+                    geometry_kind, self._defn.default_span[0] * GRID_PX,
+                    sx, sy, wiper * GRID_PX, zigs, filled=bool(_fc),
+                )
+        fill_path = syms[fill_index] if fill_index is not None else None
         display = seven_segment_display(self._component)
         if display and geometry_kind.startswith("bare7seg:display:"):
             mode, value, _, _ = display
@@ -3152,10 +3187,10 @@ class TextNodeItem(_DrawingAnnotationBase):
             painter.save()
             painter.scale(scale, scale)
             painter.translate(-r.center().x(), -r.center().y())
-            painter.fillPath(self._vec_path, QBrush(QColor(color)))
+            painter.fillPath(self._vec_path, QBrush(self._custom_label_color(color)))
             painter.restore()
         elif text:
-            painter.setPen(_pen(color, LINE_W))
+            painter.setPen(QPen(self._custom_label_color(color)))
             painter.setBrush(Qt.NoBrush)
             painter.drawText(rect, Qt.AlignCenter, text)
         else:
@@ -3490,10 +3525,13 @@ class RectItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
 
     def _label_rect(self, width: float, height: float) -> QRectF:
         box = QRectF(QPointF(), self._endpoint_px()).normalized()
-        fx, fy = LABEL_DIRECTIONS[self._component.label_position]
-        ax, ay = LABEL_DIRECTIONS[self._component.label_anchor]
-        x = box.left() + fx * box.width() - ax * width
-        y = box.top() + fy * box.height() - ay * height
+        comp = self._component
+        position = comp.label_position if comp.kind == "rect" else "center"
+        fx, fy = LABEL_DIRECTIONS[position]
+        ax, ay = LABEL_DIRECTIONS[label_anchor_for(comp.label_anchor, position)]
+        gx, gy = label_gap_offset(position, comp.label_gap)
+        x = box.left() + fx * box.width() - ax * width + gx * GRID_PX
+        y = box.top() + fy * box.height() - ay * height + gy * GRID_PX
         return QRectF(x, y, width, height)
 
     def _label_size(self) -> tuple[float, float]:
@@ -3570,7 +3608,9 @@ class RectItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
         pen_style, line_width_px, fill = self._parse_options()
         painter.setPen(_pen(_outline_color(self._component, color), line_width_px, pen_style))
         if fill and not self._ghost:
-            painter.setBrush(QBrush(_resolve_tikz_color(fill)))
+            fill_color = _resolve_tikz_color(fill)
+            fill_color.setAlphaF(self._component.fill_opacity)
+            painter.setBrush(QBrush(fill_color))
         else:
             painter.setBrush(Qt.NoBrush)
         painter.drawRect(rect)
@@ -3583,6 +3623,8 @@ class RectItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
         rect = QRectF(x0, y0, x1 - x0, y1 - y0)
 
         self._draw_shape(painter, color, rect)
+        if self._component.kind == "rect" and self._component.rect_text and not self._ghost:
+            self._draw_inside_text(painter, color, rect)
 
         # Separate label (component.options); typeset math when rendered,
         # raw text otherwise.  Suppressed while the inline editor is active.
@@ -3596,13 +3638,31 @@ class RectItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
                 painter.translate(label.topLeft())
                 painter.scale(scale, scale)
                 painter.translate(-pr.topLeft())
-                painter.fillPath(self._vec_path, QBrush(QColor(color)))
+                painter.fillPath(self._vec_path, QBrush(self._custom_label_color(color)))
                 painter.restore()
             else:
                 painter.setFont(_fonted_qfont(self._component))
-                painter.setPen(_pen(color, LINE_W))
+                painter.setPen(QPen(self._custom_label_color(color)))
                 painter.setBrush(Qt.NoBrush)
                 painter.drawText(label, Qt.AlignCenter | Qt.TextDontClip, text)
+
+    def _draw_inside_text(self, painter: QPainter, color: str, box: QRectF) -> None:
+        comp = self._component
+        padding = RECT_TEXT_PADDING_PT * PX_PER_PT
+        area = box.adjusted(padding, padding, -padding, -padding)
+        if area.isEmpty():
+            return
+        horizontal = {"left": Qt.AlignLeft, "center": Qt.AlignHCenter, "right": Qt.AlignRight}
+        _, fy = LABEL_DIRECTIONS[comp.rect_text_anchor]
+        vertical = {0: Qt.AlignTop, 0.5: Qt.AlignVCenter, 1: Qt.AlignBottom}
+        painter.save()
+        painter.setClipRect(area, Qt.IntersectClip)
+        painter.setFont(_fonted_qfont(comp))
+        ink = _resolve_tikz_color(comp.rect_text_color) if comp.rect_text_color else QColor(color)
+        painter.setPen(ink)
+        painter.drawText(area, horizontal[comp.rect_text_align] | vertical[fy] | Qt.TextWordWrap,
+                         comp.rect_text)
+        painter.restore()
 
     def _connection_dots_local(self) -> list[QPointF]:
         """Local-px connection points to mark with dots — the full perimeter at
@@ -3819,13 +3879,14 @@ class BipoleItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
                 painter.translate(rect.center().x(), rect.center().y())
                 painter.scale(scale, scale)
                 painter.translate(-pr.center().x(), -pr.center().y())
-                painter.fillPath(self._vec_path, QBrush(QColor(color)))
+                painter.fillPath(self._vec_path, QBrush(self._custom_label_color(color)))
                 painter.restore()
             else:
                 from app.components.model import BipoleComponent as _BipoleComponent
                 comp = self._component
                 assert isinstance(comp, _BipoleComponent)
                 painter.setFont(_fonted_qfont(comp))
+                painter.setPen(QPen(self._custom_label_color(color)))
                 painter.drawText(rect, Qt.AlignCenter, label)
 
     def paint(self, painter: QPainter, option, widget=None) -> None:  # noqa: ANN001
