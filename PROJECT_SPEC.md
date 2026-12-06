@@ -3475,8 +3475,9 @@ outcomes, plus re-prompting for a taken name), Delete from Library moving the fi
 the Trash (and a failed trash keeping it), rename and move between libraries, Remove
 from Project leaving library files alone, the `library_folders` preference
 (round trip, dedupe, corrupt values), the default library listed first with duplicate
-folders dropped, and the management dialog (tree contents, button states, removing a
-folder).
+folders dropped, tile right-click menus parented to the unstyled main window
+(so the stylesheet style, which hides hovered items on macOS, never draws them),
+and the management dialog (tree contents, button states, removing a folder).
 
 #### Registry (`test_registry.py`)
 

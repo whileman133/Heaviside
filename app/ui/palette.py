@@ -418,6 +418,16 @@ class _CollapsibleSection(QWidget):
         )
 
 
+def _context_menu(widget: QWidget) -> QMenu:
+    """A right-click menu for a palette *widget*, parented to its window.
+
+    The palette and its tiles carry stylesheets, and a menu parented under them is
+    drawn by Qt's stylesheet style, which on macOS paints the hovered row's text
+    white with no highlight behind it (the item vanishes). The main window has no
+    stylesheet, so a menu parented there is drawn natively."""
+    return QMenu(widget.window())
+
+
 class _ComponentTile(QToolButton):
     """Icon-only, clickable component tile; the name is a hover tooltip.
 
@@ -452,7 +462,12 @@ class _ComponentTile(QToolButton):
             self.customContextMenuRequested.connect(self._show_menu)
 
     def _show_menu(self, pos) -> None:  # noqa: ANN001
-        menu = QMenu(self)
+        menu = self._build_menu()
+        if not menu.isEmpty():
+            menu.exec(self.mapToGlobal(pos))
+
+    def _build_menu(self) -> QMenu:
+        menu = _context_menu(self)
         if self._edit is not None:
             menu.addAction("Edit…", lambda: self._edit(self._kind))
         if self._library_menu is not None:
@@ -460,8 +475,7 @@ class _ComponentTile(QToolButton):
         if self._delete is not None:
             menu.addSeparator()
             menu.addAction("Remove from Project", lambda: self._delete(self._kind))
-        if not menu.isEmpty():
-            menu.exec(self.mapToGlobal(pos))
+        return menu
 
 
 class _LibraryTile(QToolButton):
@@ -491,10 +505,14 @@ class _LibraryTile(QToolButton):
             self.customContextMenuRequested.connect(self._show_menu)
 
     def _show_menu(self, pos) -> None:  # noqa: ANN001
-        menu = QMenu(self)
-        self._populate(menu, self.entry)
+        menu = self._build_menu()
         if not menu.isEmpty():
             menu.exec(self.mapToGlobal(pos))
+
+    def _build_menu(self) -> QMenu:
+        menu = _context_menu(self)
+        self._populate(menu, self.entry)
+        return menu
 
 
 class _AddTile(QToolButton):

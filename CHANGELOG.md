@@ -93,6 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Palette right-click menus on macOS.** Hovering an item in a custom
+  component's right-click menu no longer hides its text.
 - **Diode appearance controls.** The stroke TVS diode and the standard, empty,
   and stroke IGCT variants offer independent **Line color** and **Fill**.
   The full IGCT offers **Line color** only.

@@ -115,6 +115,29 @@ def test_project_and_library_can_share_a_name(win):
     assert "custom:my amp" in [t._kind for t in _tiles(body, _ComponentTile)]
 
 
+def test_tile_menus_are_not_drawn_by_the_stylesheet_style(win, monkeypatch):
+    """Regression: a menu under the palette's stylesheets is drawn by Qt's
+    stylesheet style, which on macOS hides the hovered item's text. Every tile
+    menu must sit under the (unstyled) main window instead."""
+    complib.add(_default(win), _spec("Lib Amp"))
+    win._install_custom_component(_spec("Project Amp"), rebuild=False)
+    win._palette.refresh_libraries()
+    win._palette._select_category(CUSTOM_CATEGORY)
+    body = win._palette._active
+    project_tile = next(t for t in _tiles(body, _ComponentTile)
+                        if t._kind == "custom:project amp")
+    menus = [project_tile._build_menu(), _tiles(body, _LibraryTile)[0]._build_menu()]
+    for menu in menus:
+        assert menu.parentWidget() is win
+        chain, widget = [], menu
+        while widget is not None:
+            chain.append(widget.styleSheet())
+            widget = widget.parentWidget()
+        assert not any(chain), "menu inherits a stylesheet"
+    labels = [[a.text() for a in m.actions()] for m in menus]
+    assert "Remove from Project" in labels[0] and "Place" in labels[1]
+
+
 def test_library_thumbnail_never_touches_the_registry(win):
     win._install_custom_component(_spec(), rebuild=False)
     before = dict(REGISTRY)
