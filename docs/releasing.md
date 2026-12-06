@@ -55,26 +55,33 @@ version: the spec document's own `**Version:**` header in `PROJECT_SPEC.md`
    with an EV certificate; over time as download reputation accrues with an OV
    certificate).
 
-   While the project is in its **alpha** phase (pre-1.0, unstable file format),
-   mark the GitHub Release as a **pre-release** when publishing so downloaders
-   see the "not yet stable" signal. A plain `vX.Y.Z` tag is fine — the
-   pre-release *flag* (set in step 6) is what conveys alpha status; an explicit
-   `-alpha`/`-alpha.N` tag suffix is optional and only needed when you want
-   several pre-releases under one version.
+   Publish every release as a normal release marked **latest**, not as a
+   pre-release. The README's download links go through
+   `/releases/latest/download/…`, and GitHub never treats a pre-release (or a
+   draft) as latest, so a pre-release leaves those links serving the previous
+   build.
 
 6. **Publish the draft.** On GitHub → *Releases*, open the draft for `vX.Y.Z`:
-   - Confirm the macOS `.dmg`, Windows installer `…-setup.exe`, Windows `.zip`, and their `.sha256` files are attached.
-   - Paste the first-launch notice from
-     [`release-notes-macos-snippet.md`](release-notes-macos-snippet.md) into the
-     release description (so downloaders see the macOS Gatekeeper / Windows
-     SmartScreen instructions).
+   - Confirm the macOS `.dmg`, Windows installer `…-setup.exe`, Windows `.zip`,
+     Linux x64 and arm64 AppImages and `.tar.gz` files, and their `.sha256`
+     files are attached.
+   - Add the first-launch note above GitHub's generated notes:
+
+     ```markdown
+     **Windows:** the installer is not code-signed yet, so SmartScreen warns on first run. Click **More info → Run anyway**. See the [README](https://github.com/whileman133/Heaviside#download) for requirements (pdflatex for the preview and exports) and Linux notes.
+     ```
+
+     Drop it once Windows signing is set up. The macOS build is notarized, so
+     it needs no note.
+   - Leave **Set as a pre-release** unticked and **Set as the latest release**
+     ticked.
    - **Publish release.**
 
 7. **Verify the bundle's license folder.** Download and open the published macOS
    `.dmg` and confirm `Heaviside.app/Contents/Resources/licenses/` contains
    `THIRD_PARTY_LICENSES.md`, `LGPL-3.0.txt`, and `GPL-3.0.txt` — the LGPLv3
-   notice must physically ship inside the bundle (see the License section of the
-   README and `licenses/THIRD_PARTY_LICENSES.md`).
+   notice must physically ship inside the bundle (see "Redistributing the standalone
+   app" in `CONTRIBUTING.md` and `licenses/THIRD_PARTY_LICENSES.md`).
 
 ## Testing the build without cutting a release
 
@@ -95,8 +102,7 @@ doing a real tagged release.
   configured (see the header of `release.yml`), the workflow signs the app,
   builds the `.dmg`, then signs, notarizes, and staples the `.dmg` so it opens
   cleanly. Without those secrets it produces an **unsigned** `.dmg` (still a
-  valid build for testing); the first-launch instructions cover the resulting
-  Gatekeeper prompt.
+  valid build for testing) that Gatekeeper blocks on first launch.
 - The Linux build ships as a self-contained **AppImage**
   (`Heaviside-linux-x86_64.AppImage`) alongside the portable `.tar.gz`. The
   workflow fetches `appimagetool` ad-hoc and builds the image via
