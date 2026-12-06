@@ -288,3 +288,14 @@ def test_dialog_hint_labels_use_theme_token(prefs: Preferences) -> None:
         assert all("#666" not in l.styleSheet() for l in hints)
     finally:
         theme.set_dark(False)
+
+
+def test_default_save_directory_persists_via_export_preferences(prefs, tmp_path):
+    dlg = PreferencesDialog(prefs)
+    dlg._save_directory.setText(str(tmp_path))
+    dlg._on_accept()
+    assert Preferences(prefs._settings).default_save_directory == str(tmp_path)
+    reopened = PreferencesDialog(prefs)
+    reopened._save_directory.clear()
+    reopened._on_accept()
+    assert prefs.default_save_directory == ""

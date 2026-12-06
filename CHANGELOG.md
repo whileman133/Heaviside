@@ -9,9 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Independent label colors.** Choose a preset or custom color for labels
+  separately from the component outline and fill.
+- **Rectangle text and fill opacity.** Rectangles can show both a spaced
+  external label and wrapped interior text with its own color, anchor, and alignment.
+  Fill opacity controls the background without dimming the outline or text.
+
+- **Resistor properties.** Set body width, scale, zigzag count on zigzag styles,
+  and wiper position on potentiometers.
+- **Default save directory.** Choose a folder for new saves, Save As, and manual
+  exports under Preferences → Export. Automatic exports still go beside the schematic.
+
 - **Label placement.** Rectangles and the six circle, diamond, and square
   terminals have independent Anchor and Position controls for their labels.
-  Both default to Center. Export keeps the label separate from its shape.
+  Position defaults to Center. Auto anchoring and the label gap keep labels
+  clear of the shape. Export keeps the label separate from the shape.
 - **Seven-segment display controls.** Toggle the box and decimal point, and
   choose a hexadecimal value, a minus sign, or a seven-bit segment mask.
 
@@ -52,6 +64,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Component search** now opens with `Ctrl+F`.
+
+- **Schematic format 0.15.** Saved schematics carry label color and gap,
+  rectangle interior text, and fill opacity. Bundled examples use 0.15.
 - **Schematic format 0.14.** The format records path inversion and arc settings.
   Older files still load, and all six bundled examples have been re-saved.
 - **Logic-gate inputs.** Variable-input gates expose **Number inputs**. IEEE

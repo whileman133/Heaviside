@@ -1233,22 +1233,26 @@ def test_node_text_anchor_uses_measured_offset(scene: SchematicScene):
 
 
 @pytest.mark.parametrize(("mirror", "side"), [(False, 1), (True, -1)])
-def test_node_text_label_extends_away_from_the_body(scene: SchematicScene, mirror, side):
+def test_node_text_label_extends_away_from_the_body(scene: SchematicScene, monkeypatch, mirror, side):
     """The canvas label sits on the same side of the text anchor as the export:
     right of it for an upright transistor (inline, west-anchored), left of it for a
     mirrored one (separate label, ``anchor=east``)."""
+    from PySide6.QtGui import QPainterPath
+
+    from app.preview import mathrender
+
+    # Exercise the scene's label layout with known glyph bounds. The renderer's
+    # worker and queued delivery are covered separately in test_mathrender.py.
+    glyphs = QPainterPath()
+    glyphs.addRect(1.0, -8.0, 12.0, 10.0)
+    monkeypatch.setattr(mathrender, "render_async", lambda _text, done: done(glyphs))
+
     comp = scene.place_component("npn", (3.0, 3.0))
     if mirror:
         scene.mirror_component(comp.id, True)
     scene.edit_component_node_text(comp.id, "$Q_{101}$")
     item = scene._comp_items[comp.id]
     label = item._node_text_item
-    # The label's math renders asynchronously; wait for it to arrive.
-    from PySide6.QtCore import QCoreApplication, QElapsedTimer
-    timer = QElapsedTimer()
-    timer.start()
-    while label._path is None and timer.elapsed() < 20000:
-        QCoreApplication.processEvents()
     assert label._path is not None
     anchor_x = item.mapToScene(item.transform().inverted()[0].map(
         item._node_text_anchor_rel())).x()
