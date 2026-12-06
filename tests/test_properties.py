@@ -1117,7 +1117,7 @@ def test_label_color_gap_and_rectangle_text_round_trip(_app, tmp_path):
     assert r"fill=gray!15, fill opacity=0.2" in src
     assert rf"\textcolor{color}{{Outside}}" in src
     assert r"node[anchor=south, align=right, text width=" in src
-    assert r"{\textcolor{blue}{Inside}\\ \textcolor{blue}{Second line}}" in src
+    assert r"{\textcolor{blue}{Inside}\\{}\textcolor{blue}{Second line}}" in src
     assert r"\begin{scope}" in src and r"\clip" in src
     assert "node[anchor=west] at ([shift=" in src
     assert "node[ocirc, color=green]" in src

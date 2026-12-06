@@ -767,7 +767,10 @@ The canvas item draws the text centered at the position using a QFont with match
 **Rectangle interior text.** Properties edits this separately from the
 rectangle label. Interior text wraps to the available width, supports left,
 center, and right alignment, and stays within the rectangle. Its Text color is
-independent of the external label color. The fill opacity
+independent of the external label color. Lines are joined with `\\{}` so a
+line that starts with `[` is not read as a line-break length, and an empty line
+becomes a `\strut`. The canvas draws interior text as plain text (it is not
+typeset), so math shows as its source there. The fill opacity
 applies only to the background. Label color is independent of the outline and
 fill. Circuit-node text and path labels also support independent label color.
 
@@ -2808,12 +2811,12 @@ Current settings:
 
 | Setting | Key | Default | Effect |
 |---------|-----|---------|--------|
-| Default save directory | `export/default_save_directory` | empty | Opens new saves, Save As, and manual exports in the chosen folder. Automatic exports also go there. Clearing the preference restores the usual file dialogs and places automatic exports beside the schematic. Saving an already named schematic writes to its existing path. |
-| Auto-export TeX on save | `export/auto_tex_on_save` | **on** | After a successful save of `<name>.hv`, also write the includable `<name>.tex` snippet (§8.5) to the default save directory or beside the schematic. On by default: the `.tex` fragment is the primary output for the LaTeX/Overleaf/LyX audience (`\input` it into a paper), and unlike SVG/EPS it is pure Python — it needs no `pdflatex` or converter, so it always succeeds. With PDF + PNG it forms the default sibling set; EPS/SVG stay opt-in. |
-| Auto-export PDF on save | `export/auto_pdf_on_save` | **on** | After a successful save of `<name>.hv`, also write `<name>.pdf` to the default save directory or beside the schematic. On by default: PDF is the figure format LyX/Overleaf/pdflatex include natively, and it needs nothing beyond the pdflatex compile the preview already requires. |
-| Auto-export EPS on save | `export/auto_eps_on_save` | off | After a successful save, also write `<name>.eps` to the default save directory or beside the schematic. |
-| Auto-export SVG on save | `export/auto_svg_on_save` | **off** | After a successful save, also write `<name>.svg` to the default save directory or beside the schematic. Off by default: SVG serves non-LaTeX destinations and is the only format needing a PDF→vector converter (pdftocairo or Inkscape, §8.6) — defaulting it on made converter-less saves fail the export with a status-bar notice on every save. A missing tool still fails this export non-fatally (status bar), never the save. |
-| Auto-export PNG on save | `export/auto_png_on_save` | **on** | After a successful save, also write `<name>.png` (rendered at the PNG-resolution preference) to the default save directory or beside the schematic. Needs pdflatex. |
+| Default save directory | `export/default_save_directory` | empty | Opens new saves, Save As, and manual exports in the chosen folder. Clearing the preference restores the usual file dialogs. Saving an already named schematic writes to its existing path. Automatic exports always go beside the schematic, never here: an `\includegraphics` of the sibling file must keep updating, and two same-named schematics in different folders must not overwrite each other's exports. |
+| Auto-export TeX on save | `export/auto_tex_on_save` | **on** | After a successful save of `<name>.hv`, also write the includable `<name>.tex` snippet (§8.5) beside the schematic. On by default: the `.tex` fragment is the primary output for the LaTeX/Overleaf/LyX audience (`\input` it into a paper), and unlike SVG/EPS it is pure Python — it needs no `pdflatex` or converter, so it always succeeds. With PDF + PNG it forms the default sibling set; EPS/SVG stay opt-in. |
+| Auto-export PDF on save | `export/auto_pdf_on_save` | **on** | After a successful save of `<name>.hv`, also write `<name>.pdf` beside the schematic. On by default: PDF is the figure format LyX/Overleaf/pdflatex include natively, and it needs nothing beyond the pdflatex compile the preview already requires. |
+| Auto-export EPS on save | `export/auto_eps_on_save` | off | After a successful save, also write `<name>.eps` beside the schematic. |
+| Auto-export SVG on save | `export/auto_svg_on_save` | **off** | After a successful save, also write `<name>.svg` beside the schematic. Off by default: SVG serves non-LaTeX destinations and is the only format needing a PDF→vector converter (pdftocairo or Inkscape, §8.6) — defaulting it on made converter-less saves fail the export with a status-bar notice on every save. A missing tool still fails this export non-fatally (status bar), never the save. |
+| Auto-export PNG on save | `export/auto_png_on_save` | **on** | After a successful save, also write `<name>.png` (rendered at the PNG-resolution preference) beside the schematic. Needs pdflatex. |
 | PNG resolution | `export/png_dpi` | **300** | Dots-per-inch for **Copy PNG** and **PNG export / auto-export** (300 dpi is publication grade). A spin box (72–1200) in the Auto-export group. The accessor **clamps the stored value to 72–1200 on read**, so a corrupt or hand-edited settings file cannot drive a pathological render size. |
 | Force built-in (ziamath) renderer | `render/force_ziamath` | off | Typeset on-canvas equation labels with the bundled pure-Python ziamath engine even when system LaTeX is present (§8.4). A debug aid; ziamath is used automatically anyway when LaTeX is absent. Toggling re-typesets existing labels (`retypeset_labels`). |
 | Tool paths | `tools/pdflatex`, `tools/latex`, `tools/dvisvgm`, `tools/pdftocairo`, `tools/inkscape` | empty (auto-detect) | Explicit path to each external tool (§8.7). Blank = discover on `PATH`. A **Tools** group in the dialog provides a field + **Browse…** per tool with live status (found-on-PATH / will-use-this-path / not-found). Applied via `tools.set_tool_paths()` on accept, then the dependency check, label re-typeset, and recompile re-run. |
@@ -3338,6 +3341,10 @@ markers/labels and their Y-flip-aware anchoring, drawing annotations,
 and the `build_tex`/`build_snippet`/EPS/SVG helpers. The **brace-balancing
 containment** security rule (§7.2) is pinned at each emission site, along with
 generation-time degenerate-wire rejection and the dark-preview template colours.
+Label colour (path label values, node text, and rejection of values that are
+not colours), the label gap and auto anchor, rectangle interior text (clip,
+wrap, colour, and line breaks that survive a leading `[` or a blank line), fill
+opacity, and the per-resistor CircuiTikZ options are pinned too.
 The **node-style `{…}` text** (`node_text`, §5.4) is pinned: it is emitted in the
 node's own `{…}` for both multi-terminal (`node[npn] (id) {$Q_1$}`, in the shared
 `\draw`) and single-terminal nodes (the standalone `\node[vcc] at (x,y) {$V_{cc}$};`,
@@ -3466,7 +3473,9 @@ glyph marks like `cV`'s `+`/`−` are baked in, no run-time `.svg` access), the 
 rule (§5.2 — `D*` filled, stroke-only `R`/`L`/`C` not), and library-integrity
 tripwires: every kind/variant/parametric-value resolves to geometry, and
 `geometry_key` is a single re-exported definition so canvas and codegen mappings
-cannot drift.
+cannot drift. `resistor_paths` scales the resistor body about its centre, redraws
+the zigzag count, keeps the leads on the terminals, and matches the native asset
+at default settings.
 
 #### Two-Port Inner Symbol (`test_twoport_inner.py`)
 

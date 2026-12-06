@@ -2889,3 +2889,109 @@ def test_mirrored_node_text_uses_an_upright_label(kind, anchors, case):
     assert f"] ({name}) " in source
     assert f"node[anchor={anchors[case]}] at ({name}.text) {{$A_1$}}" in source
     assert r"\rotatebox" not in source
+
+
+# ---------------------------------------------------------------------------
+# Label colour, label gap, rectangle interior text, fill opacity, resistors
+# ---------------------------------------------------------------------------
+
+def _rect(**fields) -> RectComponent:
+    return RectComponent(id=_uid(), kind="rect", position=(0.0, 0.0), rotation=0,
+                         options=fields.pop("options", ""), mirror=False,
+                         span_override=(4.0, 3.0), **fields)
+
+
+def test_label_color_wraps_path_label_values() -> None:
+    comp = _comp("R", options="l=$R_1$, v^={$V$}")
+    comp.label_color = "blue"
+    src = generate(_schematic(comp))
+    assert r"l={\textcolor{blue}{$R_1$}}" in src
+    assert r"v^={\textcolor{blue}{$V$}}" in src
+
+
+def test_label_color_replaces_the_inherited_node_text_colour() -> None:
+    comp = _comp("vcc", mirror=True, node_text="$V_{cc}$", options="color=blue")
+    comp.label_color = "red"
+    src = generate(_schematic(comp))
+    assert r"node[anchor=south] at (" in src
+    assert r"{\textcolor{red}{$V_{cc}$}};" in src
+    assert "text=blue" not in src
+
+
+@pytest.mark.parametrize("color", ["red}\\input{x}", "red,draw", "#zz", "1red"])
+def test_label_color_rejects_values_that_are_not_colours(color) -> None:
+    """A colour from the file never reaches LaTeX unless it parses as one."""
+    comp = _comp("R", options="l=$R_1$")
+    comp.label_color = color
+    src = generate(_schematic(comp))
+    assert r"\textcolor" not in src and "input" not in src
+
+
+def test_positioned_terminal_label_gap_shifts_away_from_the_shape() -> None:
+    comp = _comp("circ", node_text="$A$")
+    comp.label_position = "east"
+    src = generate(_schematic(comp))
+    name = f"node_{comp.id[:8]}"
+    assert re.search(rf"node\[anchor=west\] at \(\[shift=\{{\(0\.15cm,-?0cm\)\}}\]{name}\.east\)", src)
+    comp.label_gap = 0.0
+    assert f"node[anchor=west] at ({name}.east)" in generate(_schematic(comp))
+
+
+def test_rect_label_gap_and_auto_anchor_face_the_rectangle() -> None:
+    """North of the box, 0.15 above its top edge, anchored on the label's south
+    (y-flipped, as the app generates)."""
+    src = generate(_schematic(_rect(options="$H$", label_position="north")), y_flip=True)
+    assert r"\node[anchor=south] at (2,0.15) {$H$};" in src
+
+
+def test_rect_interior_text_is_clipped_wrapped_and_coloured() -> None:
+    comp = _rect(rect_text="one\ntwo", rect_text_color="red", rect_text_align="left")
+    src = generate(_schematic(comp), y_flip=True)
+    assert r"\clip (0,0) rectangle (4,-3);" in src
+    assert "align=left" in src and "text width=" in src
+    assert r"{\textcolor{red}{one}\\{}\textcolor{red}{two}}" in src
+
+
+def test_rect_interior_text_line_breaks_survive_brackets_and_blank_lines() -> None:
+    r"""``\\`` looks ahead for ``[<length>]`` and cannot end an empty line, so
+    lines are joined with ``\\{}`` and an empty line becomes ``\strut``."""
+    comp = _rect(rect_text="Steps:\n[1] charge\n\n[2] rest")
+    src = generate(_schematic(comp))
+    assert r"{Steps:\\{}[1] charge\\{}\strut\\{}[2] rest}" in src
+    assert r"\\ [" not in src
+
+
+def test_rect_interior_text_braces_are_balanced() -> None:
+    src = generate(_schematic(_rect(rect_text="a}b")))
+    assert r"{a\}b}" in src
+
+
+def test_rect_fill_opacity_only_with_a_fill() -> None:
+    assert "fill opacity=0.4" in generate(_schematic(_rect(fill_color="yellow", fill_opacity=0.4)))
+    assert "fill opacity" not in generate(_schematic(_rect(fill_opacity=0.4)))
+    assert "fill opacity" not in generate(_schematic(_rect(fill_color="yellow")))
+
+
+def test_resistor_options_are_emitted_only_when_changed() -> None:
+    plain = _comp("R")
+    assert "resistors/" not in generate(_schematic(plain))
+    comp = _comp("R")
+    comp.params = {"resistor_width": 1500, "resistor_zigs": 5}
+    src = generate(_schematic(comp))
+    assert "to[R, resistors/width=1.5, resistors/zigs=5]" in src
+
+
+def test_resistor_wiper_and_memristor_width() -> None:
+    pot = _comp("pR")
+    pot.params = {"resistor_wiper": 200}
+    assert "wiper pos=0.2" in generate(_schematic(pot))
+    mem = _comp("memristor")
+    mem.params = {"resistor_width": 1500}
+    assert "resistors/width=1.5, bipoles/memristor/width=1.5" in generate(_schematic(mem))
+
+
+def test_resistor_options_ignored_on_other_kinds() -> None:
+    cap = _comp("capacitor")
+    cap.params = {"resistor_width": 1500, "resistor_zigs": 5}
+    src = generate(_schematic(cap))
+    assert "resistors/" not in src

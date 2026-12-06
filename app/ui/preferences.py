@@ -389,7 +389,8 @@ class PreferencesDialog(QDialog):
 
         hint = QLabel(
             "When saving <name>.hv, also write <name>.tex / <name>.pdf / <name>.eps "
-            "/ <name>.svg / <name>.png to the default save directory or beside the schematic. The TeX "
+            "/ <name>.svg / <name>.png to the same folder so an \\input or "
+            "\\includegraphics in your LaTeX document stays up to date.  The TeX "
             "snippet needs nothing; PDF/EPS/SVG/PNG require pdflatex (EPS/SVG also "
             "need pdftocairo or Inkscape). PNG resolution applies to both Copy PNG "
             "and PNG export (300 dpi is publication grade)."

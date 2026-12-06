@@ -17,8 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Resistor properties.** Set body width, scale, zigzag count on zigzag styles,
   and wiper position on potentiometers.
-- **Default save directory.** Choose a folder for new saves, Save As, manual
-  exports, and automatic exports under Preferences → Export.
+- **Default save directory.** Choose a folder for new saves, Save As, and manual
+  exports under Preferences → Export. Automatic exports still go beside the schematic.
 
 - **Label placement.** Rectangles and the six circle, diamond, and square
   terminals have independent Anchor and Position controls for their labels.

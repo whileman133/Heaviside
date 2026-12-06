@@ -1656,8 +1656,12 @@ def _rectangle_inside_text(comp: RectComponent, y_fn) -> str:
             f"inner sep={RECT_TEXT_PADDING_PT}pt", "outer sep=0pt"]
     if font:
         opts.append(font[1:-1])
-    text = r"\\ ".join(
-        color_label(balance_braces(line), comp.rect_text_color) for line in comp.rect_text.splitlines()
+    # ``\\{}``, not ``\\ ``: ``\\`` skips spaces looking for an optional
+    # ``[<length>]``, so a line starting with ``[`` would not compile. An empty
+    # line becomes a ``\strut`` because ``\\`` cannot end an empty line.
+    text = r"\\{}".join(
+        color_label(balance_braces(line), comp.rect_text_color) or r"\strut"
+        for line in comp.rect_text.splitlines()
     )
     return "\n  ".join((
         r"\begin{scope}",

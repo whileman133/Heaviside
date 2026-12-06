@@ -1465,7 +1465,8 @@ class MainWindow(QMainWindow):
         return True
 
     def _auto_export(self, path: Path) -> None:
-        """Write enabled exports to the default directory or alongside *path*.
+        """Write sibling TeX/PDF/EPS/SVG/PNG files next to *path* if enabled in
+        Preferences — on a **background thread**.
 
         Runs after a successful save so an ``\\includegraphics`` (or ``\\input``)
         of the sibling file stays in sync with the schematic (§10.8). The
@@ -1494,10 +1495,8 @@ class MainWindow(QMainWindow):
             return
 
         sch = self._scene.schematic
-        directory = self._save_directory()
-        target = directory / path.name if directory is not None else path
         job = _AutoExportJob(
-            path=target, source=source,
+            path=Path(path), source=source,
             want_tex=want_tex, want_pdf=want_pdf, want_eps=want_eps,
             want_svg=want_svg, want_png=want_png,
             png_dpi=self._prefs.png_dpi,
