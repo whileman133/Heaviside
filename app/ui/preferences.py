@@ -17,7 +17,7 @@ import json
 from os.path import expanduser
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QSettings, QStandardPaths, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -63,6 +63,17 @@ _KEY_FORCE_ZIAMATH = "render/force_ziamath"
 _KEY_CHECK_UPDATES = "updates/check_on_startup"
 _KEY_SKIPPED_VERSION = "updates/skipped_version"
 _KEY_COMPONENT_SHORTCUTS = "keybindings/component_shortcuts"
+_KEY_LIBRARY_FOLDERS = "libraries/folders"
+
+#: Name of the default component library folder (§5.10), created on first use.
+DEFAULT_LIBRARY_NAME = "My components"
+
+
+def default_library_path() -> Path:
+    """The default component library folder, in the app's data directory. It is
+    always listed first and is created only when a component is first saved."""
+    base = QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)
+    return Path(base) / DEFAULT_LIBRARY_NAME
 
 #: Plain letters the canvas reserves for tools (select/wire/pan), so they can't be
 #: bound to component placement. ``r`` is *not* reserved — it is context-sensitive
@@ -307,6 +318,30 @@ class Preferences:
         self._settings.setValue(
             _KEY_COMPONENT_SHORTCUTS, json.dumps(_sanitize_shortcuts(value))
         )
+
+    # -- Component libraries (§5.10) ------------------------------------------
+
+    @property
+    def library_folders(self) -> list[str]:
+        """Extra component library folders, in palette order (the default library
+        is not stored). Only the paths are saved; a corrupt value reads as empty."""
+        raw = self._settings.value(_KEY_LIBRARY_FOLDERS)
+        try:
+            parsed = json.loads(raw) if isinstance(raw, str) and raw else []
+        except json.JSONDecodeError:
+            return []
+        if not isinstance(parsed, list):
+            return []
+        folders: list[str] = []
+        for item in parsed:
+            if isinstance(item, str) and item and item not in folders:
+                folders.append(item)
+        return folders
+
+    @library_folders.setter
+    def library_folders(self, value: list[str]) -> None:
+        unique = list(dict.fromkeys(str(v) for v in value if v))
+        self._settings.setValue(_KEY_LIBRARY_FOLDERS, json.dumps(unique))
 
 
 class PreferencesDialog(QDialog):

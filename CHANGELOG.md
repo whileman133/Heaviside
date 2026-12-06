@@ -19,7 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and wiper position on potentiometers.
 - **Default save directory.** Choose a folder for new saves, Save As, and manual
   exports under Preferences → Export. Automatic exports still go beside the schematic.
-
+- **Component libraries.** Save custom components to library folders and reuse
+  them in any project. Each component is one `.hvc` file, so a library can live in
+  a git repository or on a shared drive. Placing a library component copies it into
+  the project, which stays self-contained. Add a project component with
+  **Add to Library**, and manage folders and components under
+  **Edit ▸ Manage Component Libraries…**. When names collide, you choose whether to
+  keep the existing component, replace it, or keep both.
+  ([#58](https://github.com/whileman133/Heaviside/issues/58))
 - **Label placement.** Rectangles and the six circle, diamond, and square
   terminals have independent Anchor and Position controls for their labels.
   Position defaults to Center. Auto anchoring and the label gap keep labels
@@ -86,6 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Palette right-click menus on macOS.** Hovering an item in a custom
+  component's right-click menu no longer hides its text.
 - **Diode appearance controls.** The stroke TVS diode and the standard, empty,
   and stroke IGCT variants offer independent **Line color** and **Fill**.
   The full IGCT offers **Line color** only.
