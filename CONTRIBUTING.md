@@ -32,9 +32,23 @@ objects over the model. Only `app/canvas/scene.py`, `view.py`, `items.py` and
 commands and paints the model. Keep new logic in the pure layers wherever
 possible — that is what keeps the project easy to test and reason about.
 
-The [architecture diagram](docs/images/architecture.svg) and the **Architecture**
-section of the [README](README.md) show the module layout; `PROJECT_SPEC.md` is
-the authoritative, living specification of behavior.
+![Heaviside architecture: a Qt View layer (UI shell, canvas, undoable commands, preview engine) above a pure-Python Model layer (schematic model, component library, CircuiTikZ generator) that emits LaTeX source and a rendered preview](docs/images/architecture.svg)
+
+```
+app/
+  canvas/      # QGraphicsScene/View, items, undo commands, SVG symbol rendering
+  codegen/     # Schematic → CircuiTikZ source
+  components/  # Component model + registry of component kinds
+  preview/     # pdflatex compile worker and LaTeX templating
+  schematic/   # data model, JSON I/O, validation
+  ui/          # main window, palette, properties, source panel
+main.py        # entry point
+components/    # Generated symbol data (geometry.json, definitions.json) + generator
+tests/         # pytest suite
+```
+
+[`PROJECT_SPEC.md`](PROJECT_SPEC.md) is the authoritative, living specification
+of behavior.
 
 ## The one hard rule: keep tests and spec in sync
 
@@ -56,6 +70,57 @@ A change is **not complete** until both of these are true:
 
 Please run `QT_QPA_PLATFORM=offscreen uv run pytest` before opening a pull
 request and confirm the suite passes.
+
+## Packaging a standalone app
+
+Build a self-contained bundle with [PyInstaller](https://pyinstaller.org):
+
+```sh
+uv run python scripts/build.py    # or: uv run pyinstaller --noconfirm --clean heaviside.spec
+```
+
+`build.py` is cross-platform (macOS, Windows, Linux): it regenerates the app
+icons from `assets/icon.png`, ensures the bundled license texts are present, and
+runs PyInstaller. Output is `dist/Heaviside.app` on macOS and `dist/Heaviside/`
+elsewhere. Build configuration lives in [`heaviside.spec`](heaviside.spec).
+
+### Redistributing the standalone app (LGPL compliance)
+
+Using PySide6 (LGPL v3) as an ordinary dependency imposes no extra obligations,
+and the other Python dependencies (`pydantic`, `qtawesome`) are MIT. If you
+**redistribute the bundled `.app` / `.exe`**, the LGPLv3 attaches obligations to
+that binary for the bundled Qt/PySide6. The files in [`licenses/`](licenses/),
+which the build bundles inside the distributable, satisfy them:
+
+- **Notice and license text:** `licenses/THIRD_PARTY_LICENSES.md` plus
+  `LGPL-3.0.txt` (and `GPL-3.0.txt`, fetched at build time) ship inside the
+  `.app` / `Heaviside/` folder.
+- **Corresponding source:** the notice links to the exact PySide6/Qt source
+  releases bundled.
+- **Relinking:** the build is a *directory* bundle (`.app` / onedir), so the Qt
+  libraries are separate, user-replaceable files. Do **not** switch to a
+  PyInstaller *onefile* build, which would defeat this.
+
+Heaviside itself stays MIT; the LGPL touches only the bundled Qt portion.
+
+## Regenerating the symbol library (after a CircuiTikZ update)
+
+The palette symbols and their pin positions are not hand-drawn: they are
+extracted from compiled CircuiTikZ output (`latex` + `dvisvgm`), with anchors
+measured via pgf's `\pgfpointanchor` (see
+[`app/components/render.py`](app/components/render.py)). When a new CircuiTikZ
+release moves or redraws symbols, re-render the shipped library with the
+**single sanctioned script**:
+
+```sh
+python components/generate_components.py   # needs latex + dvisvgm (+ Ghostscript for filled symbols)
+uv run pytest                              # the suite guards the regenerated data files
+```
+
+It treats `components/definitions.json` as the source of truth and rewrites it
+plus `components/geometry.json`, re-measuring each multi-terminal symbol's
+anchors so grid alignment reflows automatically, and stamps the file with the
+CircuiTikZ version it rendered against (`circuitikz_version`).
 
 ## Cutting a release
 

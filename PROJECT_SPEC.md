@@ -1102,13 +1102,63 @@ a file containing one (the captured geometry is stored).
 Custom Component…** or the **+** tile in the palette's always-present **User Defined**
 category (the default category name, `custom.CUSTOM_CATEGORY`; `ComponentPalette` emits
 `new_custom_requested`). Each custom tile carries a right-click
-**Edit…**/**Delete** menu (`edit_custom_requested`/`delete_custom_requested`). Editing
+**Edit…**/**Add to Library**/**Remove from Project** menu (`edit_custom_requested`/
+`add_to_library_requested`/`delete_custom_requested`). Editing
 opens the dialog pre-filled and **keeps the component's kind**, so the new definition
 replaces the old in place and every placed instance is rebuilt with the updated
-geometry/anchors (`scene.reload_components`, which preserves the undo stack). Deletion is
+geometry/anchors (`scene.reload_components`, which preserves the undo stack). Removal from the project is
 **blocked while the component is placed** on the canvas (the user removes those instances
 first — an undoable canvas edit); custom-component CRUD is itself **not** on the undo
 stack (it mutates `Schematic.custom_components` directly and marks the document modified).
+
+**Libraries.** Custom components can be shared between projects through **component
+libraries** (`app/schematic/component_library.py`, Qt-free). A library is a **folder on
+disk** holding **one `.hvc` file per component**: the same JSON as a
+`custom_components` entry in a `.hv` file, plus the file-format `version`, which is
+gated exactly like a `.hv` (a file from a newer build is skipped and listed as
+unreadable rather than loaded and stripped on a later write). Files are written
+atomically (temp file, then rename) as indented JSON so a library can live in git.
+
+- **Folders.** The default library, **My components**, lives in the app data directory
+  (`preferences.default_library_path()`) and is created on first use; it is always
+  listed first and cannot be removed. Other folders (a git repository, a shared drive)
+  are added in the management dialog; the settings store **only their paths**
+  (`Preferences.library_folders`, `libraries/folders`). A folder the user cannot write
+  is **read-only**: it can be placed from and copied out of, but not changed. The main
+  window watches the folders (`QFileSystemWatcher`) and re-reads a library when its
+  folder changes on disk.
+- **Copies, never links.** Placing a library component **copies its definition into the
+  project** and starts placement, so a `.hv` never depends on a library and no new
+  fields are saved. A project's components appear only under **This project**; adding
+  one to a library is always the explicit **Add to Library** action (no silent import).
+- **Names.** Names are unique **within a library**, compared on the filename without
+  case: `My Amp` is stored as `my-amp.hvc` (`component_library.file_stem`). A project
+  and a library may each hold a component with the same name; the palette shows each in
+  its own section. Only when one would **replace** the other (placing a library
+  component whose kind the project already has, or adding a project component to a
+  library that already has its name) are the definitions compared
+  (`same_definition`, every saved field): identical means nothing happens (the existing
+  copy is used); different asks the user to **keep the existing one**, **replace it**
+  (replacing a project component rebuilds its placed instances), or **keep both** under
+  a new name (prompted until the name is free).
+- **Two deletes.** **Remove from Project** drops the project's copy (blocked while
+  placed, above) and leaves libraries alone. **Delete from Library…** moves the file to
+  the **Trash** (`QFile.moveToTrash`; a failure is reported and the file kept);
+  projects keep their copies.
+- **Palette.** The User Defined category shows a **This project** section (with the
+  **+** tile) and then one section per library, in order, marked read-only where it
+  applies; an empty library shows a hint. Library tiles render from the file's own
+  definition, registered under a private kind only for the duration of the thumbnail
+  render, so they never shadow or replace a project component of the same name.
+  A library tile's menu offers **Place**, **Rename…**, **Copy to ▸**, **Move to ▸**,
+  **Delete from Library…**, and **Manage Libraries…**. Search also matches library
+  components by display name.
+- **Management.** **Edit ▸ Manage Component Libraries…** (also the palette's **Manage
+  Libraries…** link) opens `app/ui/library_dialog.py`: a tree of libraries and their
+  components (unreadable files are listed by message), with **Add Folder…**,
+  **Remove Folder** (forgets the folder; files stay on disk), **Show Folder**,
+  **Rename…**, **Copy To…**, **Move To…**, and **Delete…**, which reuse the main
+  window's handlers. None of the library actions are on the undo stack.
 
 **Data.** A `CustomComponentSpec` (`app/components/model.py`) holds the base kind,
 the scoped `ctikzset`, the `extra_options`, the re-measured `pins` (name / offset /
@@ -2957,6 +3007,8 @@ heaviside/
     ├── test_transforms.py         # transform-consistency tripwire (rotate-then-mirror copies agree)
     ├── test_codegen.py            # code generation incl. junction \node[circ]
     ├── test_custom.py             # custom components (§5.10): capture, runtime registry, codegen, io
+    ├── test_component_library.py  # component library folders (§5.10): .hvc files, names, rename/copy/move
+    ├── test_library_ui.py         # library palette sections, place/add flows, clash prompts, dialog
     ├── test_io.py
     ├── test_registry.py
     ├── test_commands.py           # undo/redo for all command classes
@@ -3403,6 +3455,29 @@ a direct `measure_anchors` call under the same `\ctikzset`. The main-window CRUD
 guard. A cross-document paste test copies a placed custom component, switches documents,
 and asserts the definition is imported + registered and the instance resolves; a
 preview-hover hit-test confirms anchor names reveal only near the cursor.
+
+#### Component Libraries (`test_component_library.py`, `test_library_ui.py`)
+
+The Qt-free file layer: kebab-case filenames; a written `.hvc` carries the format
+`version`, matches the `.hv` entry JSON, and leaves no temp files; a missing folder
+lists empty and is created on first add; names clash on the filename ignoring case
+and spacing, and `replace` keeps the existing filename; listing sorts by name and
+skips (with a message) broken files, files from a newer format, dotfiles and other
+suffixes; a file without a `version` is rejected; rename changes the display name,
+kind and filename (including a case-only rename) and refuses a taken name; copy and
+move between libraries (and a same-library move is a no-op); `same_definition`
+compares every saved field; and a read-only folder refuses writes. The UI tests cover
+the palette's This project / per-library sections, a project and a library sharing a
+name, library thumbnails leaving `REGISTRY` untouched, search over library components,
+the folder watcher, placing (copy into the project, identical reuse without a prompt,
+keep / replace / cancel / keep both on a clash), adding to a library (the same four
+outcomes, plus re-prompting for a taken name), Delete from Library moving the file to
+the Trash (and a failed trash keeping it), rename and move between libraries, Remove
+from Project leaving library files alone, the `library_folders` preference
+(round trip, dedupe, corrupt values), the default library listed first with duplicate
+folders dropped, tile right-click menus parented to the unstyled main window
+(so the stylesheet style, which hides hovered items on macOS, never draws them),
+and the management dialog (tree contents, button states, removing a folder).
 
 #### Registry (`test_registry.py`)
 

@@ -5,7 +5,7 @@ All notable changes to Heaviside are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.10.0] - 2026-12-05
 
 ### Added
 
@@ -19,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and wiper position on potentiometers.
 - **Default save directory.** Choose a folder for new saves, Save As, and manual
   exports under Preferences → Export. Automatic exports still go beside the schematic.
+- **Component libraries.** Save custom components to library folders and reuse
+  them in any project. Each component is one `.hvc` file, so a library can live in
+  a git repository or on a shared drive. Placing a library component copies it into
+  the project, which stays self-contained. Add a project component with
+  **Add to Library**, and manage folders and components under
+  **Edit ▸ Manage Component Libraries…**. When names collide, you choose whether to
+  keep the existing component, replace it, or keep both.
+  ([#58](https://github.com/whileman133/Heaviside/issues/58))
 
 - **Label placement.** Rectangles and the six circle, diamond, and square
   terminals have independent Anchor and Position controls for their labels.
@@ -86,6 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Palette right-click menus on macOS.** Hovering an item in a custom
+  component's right-click menu no longer hides its text.
 - **Diode appearance controls.** The stroke TVS diode and the standard, empty,
   and stroke IGCT variants offer independent **Line color** and **Fill**.
   The full IGCT offers **Line color** only.
@@ -914,6 +924,7 @@ version reset to 0.1.0 — this is the first release of the current line.)
   diagram; the full reference is still available from the Help menu, the
   toolbar `?` button, and `F1`.
 
+[0.10.0]: https://github.com/whileman133/Heaviside/releases/tag/v0.10.0
 [0.9.3]: https://github.com/whileman133/Heaviside/releases/tag/v0.9.3
 [0.9.2]: https://github.com/whileman133/Heaviside/releases/tag/v0.9.2
 [0.9.1]: https://github.com/whileman133/Heaviside/releases/tag/v0.9.1
