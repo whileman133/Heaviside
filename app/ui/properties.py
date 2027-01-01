@@ -58,13 +58,15 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QButtonGroup,
+    QToolButton,
 )
 
 from app.canvas.commands import SetDocumentPropertiesCommand
 from app.canvas.scene import SchematicScene
 from app.codegen.circuitikz import is_node_style, is_single_terminal_node
-from app.components import resistors
-from app.components.style import split_top_level
+from app.components import controls, native, passives, resistors
+from app.components.style import dash_lengths, option_values, replace_options, split_top_level, stacked_lines
+from app.ui.math_edit import MathLineEdit, MathTextEdit
 from app.ui import theme
 from app.components.library import supports_invert
 from app.components.shapes import style_capabilities
@@ -411,7 +413,7 @@ def _make_line_edit_row(
     row = QHBoxLayout()
     row.setSpacing(6)
     row.addWidget(QLabel(label))
-    field = QLineEdit()
+    field = MathLineEdit()
     field.setPlaceholderText(placeholder)
     if on_change is not None:
         field.textChanged.connect(on_change)
@@ -430,7 +432,7 @@ def _make_line_edit_combo_row(
     row = QHBoxLayout()
     row.setSpacing(6)
     row.addWidget(QLabel(label))
-    field = QLineEdit()
+    field = MathLineEdit()
     field.setPlaceholderText(placeholder)
     row.addWidget(field, 2)
     combo = QComboBox()
@@ -763,14 +765,60 @@ class InspectorSection(QWidget):
 # ---------------------------------------------------------------------------
 
 class OptionsSection(InspectorSection):
-    """CircuiTikZ options string + slot hint, for plain circuit components."""
+    """Edit path slots individually and keep the remaining raw CircuiTikZ options."""
 
     title = "CircuiTikZ options"
 
     def _build(self) -> None:
-        self._field = QLineEdit()
+        self._family = None
+        self._changed = set()
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(_DEBOUNCE_MS)
+        self._timer.timeout.connect(self._commit)
+
+        self._slots = QWidget()
+        layout = QFormLayout(self._slots)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self._fields = {}
+        self._details = {}
+        self._stacked = {}
+        self._modifiers = {}
+        self._slot_styles = {}
+        self._slot_style_changes = set()
+        self._notes = {}
+        for key, title in passives.SLOTS.items():
+            field = MathLineEdit()
+            field.setAccessibleName(title)
+            field.textChanged.connect(lambda _, k=key: self._modified(k))
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 6, 0)
+            field.setMinimumWidth(40)
+            row.addWidget(field, 1)
+            button = QToolButton()
+            button.setMinimumSize(28, 26)
+            button.setText("…")
+            button.setCheckable(True)
+            button.setToolTip(f"{title} placement and style")
+            row.addWidget(button)
+            layout.addRow(title, row)
+            self._fields[key] = field
+            details = QWidget()
+            self._details[key] = details
+            details.hide()
+            button.toggled.connect(details.setVisible)
+            layout.addRow(details)
+            self._build_details(key, details)
+        self._twoport = MathLineEdit()
+        self._twoport.setPlaceholderText("$z^{-1}$")
+        self._twoport.textChanged.connect(lambda _: self._modified("t"))
+        layout.insertRow(0, "Text (t=)", self._twoport)
+        self._fields["a"].editingFinished.connect(self._finish_annotation)
+        self.body.addWidget(self._slots)
+
+        self._field = MathLineEdit()
         self._field.setPlaceholderText("e.g. l=$R_1$, v=$V_s$")
-        self._field.textChanged.connect(lambda _t: self._timer.start())
+        self._field.textChanged.connect(lambda _: self._modified("other"))
         self.body.addWidget(self._field)
 
         self._hint = QLabel()
@@ -779,38 +827,377 @@ class OptionsSection(InspectorSection):
         self._hint.setWordWrap(True)
         self.body.addWidget(self._hint)
 
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.setInterval(_DEBOUNCE_MS)
-        self._timer.timeout.connect(self._commit)
+    def _build_details(self, key: str, details: QWidget) -> None:
+        form = QFormLayout(details)
+        form.setContentsMargins(0, 0, 0, 0)
+        controls = self._modifiers[key] = {}
+        style_fields = self._slot_styles[key] = {}
+        color = _ColorCombo(_LINE_COLOR_OPTIONS)
+        color.valueChanged.connect(lambda _, k=key: self._style_changed(k))
+        form.addRow("Color", color)
+        style_fields["text"] = color
+        for name, label in (("font", "Font"), ("extra", "Style")):
+            field = MathLineEdit()
+            field.setPlaceholderText(r"\small" if name == "font" else "e.g. italic, draw")
+            field.textEdited.connect(lambda _, k=key: self._style_changed(k))
+            form.addRow(label, field)
+            style_fields[name] = field
+        if key == "v":
+            for name in ("plus", "minus", "font"):
+                field = MathLineEdit()
+                field.textChanged.connect(lambda _, k=key: self._modified(k))
+                form.addRow("Sign " + name, field)
+                style_fields["voltage/american " + name] = field
+        from app.components.controls import ANNOTATION_TARGETS
+        anchor = QComboBox()
+        anchor.addItems(ANNOTATION_TARGETS[key])
+        note = MathLineEdit()
+        note.setPlaceholderText("Optional")
+        anchor.activated.connect(lambda _, k=key: self._modified(k))
+        note.textChanged.connect(lambda _, k=key: self._modified(k))
+        form.addRow("Attach to", anchor)
+        form.addRow("Extra text", note)
+        self._notes[key] = anchor, note
+        choices = {"Side": ("Default", "Above", "Below")}
+        if key in "vif":
+            choices["Direction"] = ("Default", "Forward", "Reverse")
+            choices["Show"] = ("Both", "Text only", "Symbol only")
+        if key in "if":
+            choices["Lead"] = ("Default", "Entry", "Exit")
+        if key in "la":
+            second = MathLineEdit()
+            second.textChanged.connect(lambda _: self._modified(key))
+            form.addRow("Second line", second)
+            self._stacked[key] = second
+            choices["Align"] = ("Default", "Left", "Center", "Right")
+        for name, values in choices.items():
+            combo = QComboBox()
+            combo.addItems(values)
+            combo.activated.connect(lambda _, k=key: self._modified(k))
+            form.addRow(name, combo)
+            controls[name] = combo
+
+    def _style_changed(self, key):
+        self._slot_style_changes.add(key)
+        self._modified(key)
+
+    def _load_details(self, key: str, raw: str, options: dict[str, str]) -> None:
+        from app.components.controls import SLOT_STYLES, slot_style
+
+        fields = self._slot_styles[key]
+        style = slot_style(options, key)
+        fields["text"].set_value(style.get("text", style.get("color", "")))
+        self._load_field(fields["font"], style.get("font", ""))
+        self._load_field(fields["extra"], replace_options(
+            options.get(SLOT_STYLES[key], "").removeprefix("{").removesuffix("}"),
+            {"text": None, "color": None, "font": None}))
+        for name, field in fields.items():
+            if name.startswith("voltage/"):
+                self._load_field(field, options.get(name, ""))
+        anchor, note = self._notes[key]
+        anchor.setCurrentIndex(max(0, anchor.findText(options.get("hv anchor " + key, ""))))
+        self._load_field(note, options.get("hv note " + key, ""))
+        controls = self._modifiers[key]
+        controls["Side"].setCurrentIndex(1 if "^" in raw else 2 if "_" in raw else 0)
+        if key in "vif":
+            controls["Direction"].setCurrentIndex(1 if ">" in raw else 2 if "<" in raw else 0)
+            controls["Show"].setCurrentIndex(1 if f"no {key} symbols" in options
+                                             else 2 if options.get(key + " label") == "{}" else 0)
+        if key in "if":
+            lead = 0 if len(raw) < 3 else 1 if raw[1] in "<>" else 2
+            controls["Lead"].setCurrentIndex(lead)
+        if key in "la":
+            align = options.get(key + "2 halign", "")
+            controls["Align"].setCurrentIndex({"l": 1, "c": 2, "r": 3}.get(align, 0))
+
+    def _slot_edit(self, key: str, value: str, other: dict) -> tuple[str, str]:
+        fields = self._slot_styles[key]
+        if key in self._slot_style_changes:
+            style = replace_options(fields["extra"].text(), {
+                "text": fields["text"].value() or None,
+                "font": fields["font"].text().strip() or None,
+            })
+            other[controls.SLOT_STYLES[key]] = "{" + style + "}" if style else None
+            self._slot_style_changes.discard(key)
+        for name, field in fields.items():
+            if name.startswith("voltage/"):
+                other[name] = field.text().strip() or None
+        anchor, note = self._notes[key]
+        other["hv note " + key] = note.text().strip() or None
+        other["hv anchor " + key] = anchor.currentText() if note.text().strip() else None
+        controls_for_slot = self._modifiers[key]
+        side = ("", "^", "_")[controls_for_slot["Side"].currentIndex()]
+        direction = ""
+        if key in "vif":
+            direction = ("", ">", "<")[controls_for_slot["Direction"].currentIndex()]
+            show = controls_for_slot["Show"].currentIndex()
+            other[f"no {key} symbols"] = "" if show == 1 and value else None
+            other[key + " label"] = "{}" if show == 2 else None
+            if show == 2 and not value:
+                value = r"{\,}"
+        if note.text().strip() and not value:
+            value = r"{\,}"
+        if key in "if" and (lead := controls_for_slot["Lead"].currentIndex()):
+            side = side or "^"
+            direction = direction or ">"
+            if lead == 1:
+                side, direction = direction, side
+        if key in "la":
+            second = self._stacked[key].text().strip()
+            align = controls_for_slot["Align"].currentIndex()
+            other[key + "2 halign"] = "lcr"[align - 1] if second and align else None
+            if second:
+                key += "2"
+                value = "{" + value + " and " + second + "}"
+            elif key == "a" and self._family:
+                value = passives.annotation(self._family, value)
+        return key + side + direction, value
+
+    def _modified(self, key: str) -> None:
+        self._changed.add(key)
+        self._timer.start()
 
     def applies_to(self, comp: Component) -> bool:
-        return not isinstance(comp, DrawingComponent)
+        return not isinstance(comp, DrawingComponent) and REGISTRY[comp.kind].mode != "block"
 
     def _load(self, comp: Component) -> None:
-        # Don't clobber a field the user is actively typing in — a programmatic
-        # reload (any concurrent schematic change re-binds the section) would
-        # replace the text and jump the cursor to the end.
-        if not self._field.hasFocus():
-            self._field.blockSignals(True)
-            self._field.setText(comp.options)
-            self._field.blockSignals(False)
-        # For a node-style kind this field is the node[…] *bracket* only (its {…}
-        # text lives in NodeTextSection), so the title says "Node options"; the hint
-        # is dropped (self-explanatory). A path-style kind keeps its slot hint.
+        self._family = passives.annotation_family(comp.kind)
+        self._has_slots = not is_node_style(comp.kind) and bool(REGISTRY[comp.kind].label_slots)
+        self._slots.setVisible(self._has_slots)
+        self._slots.layout().setRowVisible(self._twoport, comp.kind == "twoport")
+        options = comp.options
+        if self._has_slots:
+            slots, options = passives.split_options(options)
+            if comp.kind == "twoport":
+                self._load_field(self._twoport, _extract_bipole_label(options))
+                options = _strip_bipole_label(options)
+            values = option_values(options)
+            for key, field in self._fields.items():
+                raw, value = slots.get(key, (key, ""))
+                if key in "la":
+                    lines = stacked_lines(value) if raw.startswith(key + "2") else None
+                    if lines:
+                        value = lines[0]
+                    self._load_field(self._stacked[key], lines[1] if lines else "")
+                self._load_field(field, value)
+                self._load_details(key, raw, values)
+            self._fields["a"].setPlaceholderText({"R": "100 or 10k", "C": "68p", "L": "2m", "V": "6 or 12m", "A": "6 or 12m"}.get(self._family, ""))
+        self._load_field(self._field, options)
         node_style = is_node_style(comp.kind)
-        if self._title_label is not None:
-            self._title_label.setText("Node options" if node_style else "CircuiTikZ options")
-        if node_style:
-            self._hint.setText("")
-        else:
-            slots = REGISTRY[comp.kind].label_slots
-            self._hint.setText("Slots: " + ", ".join(slots) if slots else "")
+        self._title_label.setText("Node options" if node_style else self.title)
+        slots = [] if node_style or self._has_slots else REGISTRY[comp.kind].label_slots
+        self._hint.setText("Slots: " + ", ".join(slots) if slots else "")
         self._hint.setVisible(bool(self._hint.text()))
 
+    @staticmethod
+    def _load_field(field: QLineEdit, value: str) -> None:
+        if not field.hasFocus():
+            with QSignalBlocker(field):
+                field.setText(value)
+
+    def _finish_annotation(self) -> None:
+        if self._family and self._comp_ids and not self._stacked["a"].text():
+            field = self._fields["a"]
+            with QSignalBlocker(field):
+                field.setText(passives.annotation(self._family, field.text().strip()))
+            self.flush_pending_edits()
+
     def _commit(self) -> None:
-        text = self._field.text().strip()
-        self._apply("Options", lambda s, cid: s.edit_component_options(cid, text))
+        self._timer.stop()
+        changed, self._changed = self._changed, set()
+        if not self._has_slots:
+            text = self._field.text().strip()
+            self._apply("Options", lambda s, cid: s.edit_component_options(cid, text))
+            return
+        other = {}
+        slots = {key: self._slot_edit(key, field.text().strip(), other)
+                 for key, field in self._fields.items() if key in changed}
+
+        def apply(scene, cid):
+            comp = scene._component_by_id(cid)
+            if comp is None:
+                return
+            current, extra = passives.split_options(comp.options)
+            if "other" in changed:
+                more, extra = passives.split_options(self._field.text().strip())
+                current.update(more)
+            current.update(slots)
+            options = passives.join_options(current, replace_options(extra, other))
+            if comp.kind == "twoport":
+                if "t" in changed:
+                    options = _replace_bipole_label(options, self._twoport.text().strip())
+                elif "other" in changed and not _extract_bipole_label(options):
+                    options = _replace_bipole_label(options, _extract_bipole_label(comp.options))
+            if "other" in changed:
+                options = passives.expand_annotation(comp.kind, options)
+            if options != comp.options:
+                scene.edit_component_options(cid, options)
+
+        self._apply("Options", apply)
+
+
+class BlockParametersSection(InspectorSection):
+    title = "Subcircuit"
+
+    def _build(self):
+        self._button = QPushButton("Edit parameters…")
+        self._button.clicked.connect(self._edit)
+        self.body.addWidget(self._button)
+
+    def applies_to(self, comp):
+        return REGISTRY[comp.kind].mode == "block"
+
+    def _load(self, comp):
+        self._button.setEnabled(bool(REGISTRY[comp.kind].extra_options) and len(self._comp_ids) == 1)
+
+    def _edit(self):
+        from app.ui.block_dialog import edit_parameters
+
+        if target := self._target():
+            scene, cid = target
+            edit_parameters(self, scene, scene._component_by_id(cid))
+
+
+class NativeSymbolSection(InspectorSection):
+    """Capture the native configuration of a placed symbol, including its new pins."""
+
+    def _build(self) -> None:
+        self._configure = QPushButton("Configure symbol…")
+        self._configure.clicked.connect(self._open)
+        self.body.addWidget(self._configure)
+        self._reset = QPushButton("Reset symbol configuration")
+        self._reset.clicked.connect(self._clear)
+        self.body.addWidget(self._reset)
+
+    def applies_to(self, comp: Component) -> bool:
+        return not isinstance(comp, DrawingComponent) and bool(native.controls(comp.kind))
+
+    def _load(self, comp: Component) -> None:
+        self._reset.setVisible(comp.native is not None)
+        self._configure.setEnabled(len(self._comp_ids) == 1)
+
+    def _open(self) -> None:
+        from app.ui.custom_component_dialog import CustomComponentDialog
+        from PySide6.QtWidgets import QDialog
+
+        if target := self._target():
+            scene, cid = target
+            comp = scene._component_by_id(cid)
+            dialog = CustomComponentDialog(instance=comp, editing=comp.native,
+                                           dark=theme.is_dark(), parent=self)
+            if dialog.exec() == QDialog.Accepted:
+                scene.configure_symbol(cid, dialog.result_spec())
+
+    def _clear(self) -> None:
+        self._apply("Reset symbol", lambda scene, cid: scene.configure_symbol(cid, None))
+
+
+class PathOptionsSection(InspectorSection):
+    """Local path settings. The options string remains the source of truth."""
+
+    title = "Path settings"
+
+    def _build(self) -> None:
+        self._rows = {}
+        self._poles = []
+        for name in ("Start pole", "End pole"):
+            row, combo = _make_combo_row(name, list(controls.POLES), self._edit_poles)
+            self.body.addLayout(row)
+            self._poles.append(combo)
+        self._dot_row, self._dot = _make_combo_row(
+            "Polarity dot", list(controls.DOTS), lambda index: self._edit(
+                "hv winding dot", controls.DOTS[index] if index else None))
+        self.body.addLayout(self._dot_row)
+        self._mutual_row, self._mutual = _make_line_edit_row("Mutual inductance", "e.g. $M$")
+        self._mutual.editingFinished.connect(lambda: self._edit("hv mutual", self._mutual.text().strip() or None))
+        self.body.addLayout(self._mutual_row)
+        self._core_row, self._core = _make_combo_row(
+            "Choke core", ["One line", "Two lines"], lambda index: self._edit(
+                "twolineschoke", "" if index else None))
+        self.body.addLayout(self._core_row)
+        self._count_row, self._count = _make_line_edit_row("Conductors", "Default")
+        self._count.setValidator(QRegularExpressionValidator(QRegularExpression("[1-9][0-9]*")))
+        self._count.editingFinished.connect(self._edit_count)
+        self.body.addLayout(self._count_row)
+        settings = dict(controls.LABEL_CONTROLS)
+        for kind in sorted(controls.CAPACITORS | controls.INDUCTORS):
+            for style in ("american", "cute"):
+                settings.update(controls.body_controls(kind, style))
+        settings["bipoles/multiwire/spacing"] = ("Spacing", (0.05, 0, 1, ""))
+        for key, (name, spec) in settings.items():
+            if isinstance(spec[0], str):
+                row, field = _make_combo_row(
+                    name, ["Default", *spec],
+                    lambda index, k=key, choices=spec: self._edit(k, choices[index - 1] if index else None),
+                )
+            else:
+                default, minimum, maximum, unit = spec
+                row, field = _make_double_spin_row(name, minimum, maximum, 0.05, 3, default)
+                field.setKeyboardTracking(False)
+                if key in ("inductors/coils", "current arrow scale"):
+                    field.setDecimals(0)
+                    field.setSingleStep(1)
+                field.setSuffix(unit)
+                field.valueChanged.connect(
+                    lambda value, k=key, u=unit: self._edit(k, f"{value:g}{u}")
+                )
+            self.body.addLayout(row)
+            self._rows[key] = row, field, spec
+
+    def applies_to(self, comp: Component) -> bool:
+        return not isinstance(comp, DrawingComponent) and REGISTRY[comp.kind].mode != "block" and not is_node_style(comp.kind)
+
+    def _load(self, comp: Component) -> None:
+        values = option_values(comp.options)
+        for combo, pole in zip(self._poles, controls.poles(comp.options)):
+            _set_combo(combo, pole)
+        winding = comp.kind in controls.INDUCTORS
+        _set_row_visible(self._dot_row, comp.kind in ("L", "sL"))
+        _set_row_visible(self._mutual_row, winding)
+        _set_combo(self._dot, controls.winding_dot(comp) or "none")
+        self._mutual.setText(values.get("hv mutual", ""))
+        _set_row_visible(self._core_row, comp.kind == "cute choke" and not comp.native)
+        with QSignalBlocker(self._core):
+            self._core.setCurrentIndex(int("twolineschoke" in values))
+        multi = comp.kind in controls.MULTIWIRES
+        _set_row_visible(self._count_row, multi)
+        if multi:
+            self._count.setText(values.get(comp.kind, ""))
+        active = controls.label_controls(comp.options)
+        if comp.kind != "open":
+            active.pop("open voltage position", None)
+        style = comp.document_style.get("inductors", "american")
+        if not comp.native:
+            active.update(controls.body_controls(comp.kind, style))
+        for key, (row, field, spec) in self._rows.items():
+            _set_row_visible(row, key in active or (multi and key == "bipoles/multiwire/spacing"))
+            with QSignalBlocker(field):
+                if isinstance(field, QComboBox):
+                    field.setCurrentIndex(max(0, field.findText(values.get(key, ""))))
+                else:
+                    if key in active:
+                        spec = active[key][1]
+                        field.setRange(spec[1], spec[2])
+                    field.setValue(controls.numeric(values, key, spec[0]))
+
+    def _edit_poles(self, _index: int) -> None:
+        start, end = (combo.currentText() for combo in self._poles)
+        self._edit("bipole nodes", None if start == end == "none" else f"{{{start}}}{{{end}}}")
+
+    def _edit_count(self) -> None:
+        if target := self._target():
+            scene, cid = target
+            self._edit(scene._component_by_id(cid).kind, self._count.text() or None)
+
+    def _edit(self, key: str, value: str | None) -> None:
+        def apply(scene, cid):
+            comp = scene._component_by_id(cid)
+            if comp is not None:
+                options = replace_options(comp.options, {key: value})
+                if options != comp.options:
+                    scene.edit_component_options(cid, options)
+
+        self._apply(self.title, apply)
 
 
 class LabelTextSection(InspectorSection):
@@ -849,15 +1236,15 @@ class LabelTextSection(InspectorSection):
 
 
 class LabelColorSection(InspectorSection):
+    def applies_to(self, comp: Component) -> bool:
+        return True
+
     def _build(self) -> None:
         row, self._color = _make_color_row(
             "Label color", _LINE_COLOR_OPTIONS,
             lambda value: self._apply("Label color", lambda s, cid: s.edit_label_setting(cid, "label_color", value)),
         )
         self.body.addLayout(row)
-
-    def applies_to(self, comp: Component) -> bool:
-        return not isinstance(comp, ArcComponent)
 
     def _load(self, comp: Component) -> None:
         self._color.set_value(comp.label_color)
@@ -867,7 +1254,7 @@ class RectangleTextSection(InspectorSection):
     title = "Text inside rectangle"
 
     def _build(self) -> None:
-        self._field = QPlainTextEdit()
+        self._field = MathTextEdit()
         self._field.setPlaceholderText("Text inside the box")
         self._field.setFixedHeight(65)
         self.body.addWidget(self._field)
@@ -919,7 +1306,7 @@ class NodeTextSection(LabelTextSection):
     title = "Node text"
 
     def _build(self) -> None:
-        self._field = QLineEdit()
+        self._field = MathLineEdit()
         self._field.setPlaceholderText("e.g. $Q_1$")
         self._field.textChanged.connect(lambda _t: self._timer.start())
         self.body.addWidget(self._field)
@@ -931,12 +1318,14 @@ class NodeTextSection(LabelTextSection):
         self._timer.timeout.connect(self._commit)
 
     def applies_to(self, comp: Component) -> bool:
-        # Node-style circuit kinds only; drawing annotations carry their text in
-        # ``options`` (TextContentSection) and are excluded by is_node_style.
-        return not isinstance(comp, DrawingComponent) and is_node_style(comp.kind)
+        # Arcs share the node text editor for their separate centre label.
+        return isinstance(comp, ArcComponent) or (
+            not isinstance(comp, DrawingComponent) and is_node_style(comp.kind)
+        )
 
     def _load(self, comp: Component) -> None:
         self._load_placement(comp)
+        self._title_label.setText("Label" if isinstance(comp, ArcComponent) else self.title)
         # Same focus guard as OptionsSection: don't clobber in-progress typing.
         if not self._field.hasFocus():
             self._field.blockSignals(True)
@@ -1083,7 +1472,7 @@ class TextContentSection(LabelTextSection):
     title = "Text content"
 
     def _build(self) -> None:
-        self._field = QLineEdit()
+        self._field = MathLineEdit()
         self._field.setPlaceholderText("Your text here")
         self._field.textChanged.connect(lambda _t: self._timer.start())
         self.body.addWidget(self._field)
@@ -1118,14 +1507,14 @@ class BipoleLabelSection(InspectorSection):
     title = "Bipole label (t=)"
 
     def _build(self) -> None:
-        self._label_field = QLineEdit()
+        self._label_field = MathLineEdit()
         self._label_field.setPlaceholderText("e.g. Processor")
         self._label_field.textChanged.connect(lambda _t: self._timer.start())
         self.body.addWidget(self._label_field)
 
         self._opts_sublabel = _make_section_label("Other CircuiTikZ options")
         self.body.addWidget(self._opts_sublabel)
-        self._opts_field = QLineEdit()
+        self._opts_field = MathLineEdit()
         self._opts_field.setPlaceholderText("e.g. l=$H(s)$, v=$V_o$")
         self._opts_field.textChanged.connect(lambda _t: self._timer.start())
         self.body.addWidget(self._opts_field)
@@ -1184,7 +1573,7 @@ class SevenSegmentSection(InspectorSection):
                 control.addItems(choices)
                 control.currentIndexChanged.connect(lambda index, key=name: self._set_value(key, index))
             elif name == "seven_bits":
-                control = QLineEdit()
+                control = MathLineEdit()
                 control.setValidator(QRegularExpressionValidator(QRegularExpression("[01]{7}"), control))
                 control.setMaxLength(7)
                 control.setToolTip("Seven binary digits in segment order a–g")
@@ -1216,7 +1605,7 @@ class SevenSegmentSection(InspectorSection):
         if enabled and name in {"seven_val", "seven_bits"}:
             other = "seven_bits" if name == "seven_val" else "seven_val"
             values[other] = False
-        self._apply(self.title, lambda scene, cid: scene.set_component_accessories(cid, values))
+        self._apply_display(lambda scene, cid: scene.set_component_accessories(cid, values))
         if target := self._target():
             scene, cid = target
             comp = next((c for c in scene.schematic.components if c.id == cid), None)
@@ -1225,7 +1614,18 @@ class SevenSegmentSection(InspectorSection):
 
     def _set_value(self, name: str, value: int) -> None:
         if value >= 0:
-            self._apply(self.title, lambda scene, cid: scene.set_component_param(cid, name, value))
+            self._apply_display(lambda scene, cid: scene.set_component_param(cid, name, value))
+
+    def _apply_display(self, fn):
+        from app.components.render import RenderError
+        from PySide6.QtWidgets import QMessageBox
+        try:
+            self._apply(self.title, fn)
+        except (OSError, RenderError, ValueError) as exc:
+            QMessageBox.warning(self, "Could not update display", str(exc))
+            if target := self._target():
+                scene, cid = target
+                self._load(scene._component_by_id(cid))
 
     def _commit_bits(self) -> None:
         field = self._controls["seven_bits"]
@@ -1253,7 +1653,7 @@ class VariantSection(InspectorSection):
 
     def applies_to(self, comp: Component) -> bool:
         from app.components import library
-        return library.has_chip_pin_numbers(comp.kind) or bool(library.variant_specs(comp.kind))
+        return library.has_chip_pin_numbers(comp.kind) or (comp.native is None and bool(library.variant_specs(comp.kind)))
 
     def _load(self, comp: Component) -> None:
         from app.components import library
@@ -1328,7 +1728,7 @@ class ParamSection(InspectorSection):
 
     def applies_to(self, comp: Component) -> bool:
         from app.components import library
-        return library.is_parametric(comp.kind)
+        return comp.native is None and library.is_parametric(comp.kind)
 
     def _load(self, comp: Component) -> None:
         from app.components import library
@@ -1488,12 +1888,16 @@ class ResistorSection(InspectorSection):
             self._rows[name] = row, spin
 
     def applies_to(self, comp: Component) -> bool:
-        return comp.kind in resistors.KINDS
+        return comp.native is None and comp.kind in resistors.KINDS
 
     def _load(self, comp: Component) -> None:
         fields = resistors.fields(comp.kind)
         for name, (row, spin) in self._rows.items():
-            _set_row_visible(row, name in fields)
+            _set_row_visible(row, name in fields and not (
+                name in ("resistor_zigs", "resistor_stub")
+                and self._scene and self._scene.schematic.symbol_style.get("resistors") == "european"
+                and comp.kind in resistors.FAMILIES
+            ))
             with QSignalBlocker(spin):
                 current = resistors.value(comp, name)
                 spin.setValue(int(current) if isinstance(spin, QSpinBox) else current)
@@ -1530,7 +1934,7 @@ class FillBorderSection(InspectorSection):
         self.body.addLayout(self._fill_row)
 
         self._opacity_row, self._opacity = _make_double_spin_row(
-            "Fill opacity", 0, 1, 0.05, 2, 1,
+            "Fill opacity", 0, 1, 0.05, 2, 0.5,
             lambda v: self._apply("Fill opacity", lambda s, cid: s.edit_label_setting(cid, "fill_opacity", v)),
         )
         self.body.addLayout(self._opacity_row)
@@ -1558,11 +1962,12 @@ class FillBorderSection(InspectorSection):
         return comps
 
     def _load(self, comp: Component) -> None:
-        _set_row_visible(self._opacity_row, isinstance(comp, RectComponent))
-        if isinstance(comp, RectComponent):
-            with QSignalBlocker(self._opacity):
-                self._opacity.setValue(comp.fill_opacity)
         comps = [(c, self._capabilities(c, self._scene)) for c in self._bound(comp)]
+        fillable = next((c for c, support in comps if support[2]), None)
+        _set_row_visible(self._opacity_row, fillable is not None)
+        if fillable is not None:
+            with QSignalBlocker(self._opacity):
+                self._opacity.setValue(fillable.fill_opacity)
         fields = (
             ("line_style", self._ls_row),
             ("line_color", self._lc_row),
@@ -1711,6 +2116,15 @@ class WireStyleSection(InspectorSection):
             "Width (pt)", 0.1, 10.0, 0.2, 1, 0.4, lambda _v: self._timer.start()
         )
         self.body.addLayout(lw_row)
+        color_row, self._color = _make_color_row(
+            "Line color", _LINE_COLOR_OPTIONS,
+            lambda value: self._apply_wires("Wire color", lambda scene, wid: scene.set_wire_line_color(wid, value)),
+        )
+        self.body.addLayout(color_row)
+        dash_row, self._dash = _make_line_edit_row("Dash (pt)", "3 2")
+        self._dash.setToolTip("Alternating on and off lengths in points, e.g. 3 2 1 2")
+        self._dash.editingFinished.connect(self._edit_dash)
+        self.body.addLayout(dash_row)
 
         # — Endpoint arrows —
         self.body.addWidget(_make_section_label("Endpoint arrows"))
@@ -1844,6 +2258,9 @@ class WireStyleSection(InspectorSection):
         self._scene = scene
         self._wire_ids = [w.id for w in wires]
         wire = wires[0]
+        self._color.set_value(wire.line_color)
+        if not self._dash.hasFocus():
+            self._dash.setText(" ".join(f"{n:g}" for n in dash_lengths(wire.line_style)))
         _set_combo_value(self._line_style, wire.line_style, _TIKZ_TO_LABEL_STYLE)
         self._width.blockSignals(True)
         self._width.setValue(wire.line_width)
@@ -1906,6 +2323,20 @@ class WireStyleSection(InspectorSection):
             s.set_wire_line_width(wid, width)
 
         self._apply_wires("Wire style", fn)
+
+    def _edit_dash(self) -> None:
+        lengths = self._dash.text().split()
+        if not lengths:
+            if self._line_style.currentText().startswith("dash pattern="):
+                self._apply_wires("Wire dash", lambda scene, wid: scene.set_wire_line_style(wid, ""))
+            return
+        if len(lengths) % 2:
+            return
+        pattern = "dash pattern=" + " ".join(
+            f"on {a}pt off {b}pt" for a, b in zip(lengths[::2], lengths[1::2])
+        )
+        if dash_lengths(pattern):
+            self._apply_wires("Wire dash", lambda scene, wid: scene.set_wire_line_style(wid, pattern))
 
     def _on_no_dots(self, state: int) -> None:
         # Checkbox commits immediately (no debounce), like other boolean toggles.
@@ -2133,8 +2564,8 @@ class DocumentPropertiesPanel(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedWidth(_PANEL_WIDTH)
-        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+        self.setMinimumWidth(_PANEL_WIDTH)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         self._scene: SchematicScene | None = None
 
         outer = QVBoxLayout(self)
@@ -2156,7 +2587,7 @@ class DocumentPropertiesPanel(QWidget):
         self._scroll = scroll
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         scroll.viewport().setObjectName("inspViewport")
         outer.addWidget(scroll)
 
@@ -2199,6 +2630,10 @@ class DocumentPropertiesPanel(QWidget):
                 self._style_combos[axis] = combo
                 sform.addRow(axis.capitalize(), combo)
             body.addLayout(sform)
+
+        self._defaults = QPushButton("Circuit style…")
+        self._defaults.clicked.connect(self._edit_defaults)
+        body.addWidget(self._defaults)
 
         # --- Display options (moved here from app Preferences) --------------
         body.addWidget(_make_separator())
@@ -2304,7 +2739,18 @@ class DocumentPropertiesPanel(QWidget):
         _reink_themed_labels(self)
         self._apply_scroll_style()
 
-    def _on_change(self) -> None:
+    def _edit_defaults(self):
+        from app.ui.document_style import DocumentStyleDialog
+
+        if self._scene is None:
+            return
+        sch = self._scene.schematic
+        dialog = DocumentStyleDialog(sch.symbol_style, sch.diode_scale, self)
+        if dialog.exec():
+            self._on_change(defaults=dialog.result_style())
+            self.refresh()
+
+    def _on_change(self, *, defaults=None) -> None:
         if self._scene is None:
             return
         from app.components import library as _lib
@@ -2320,8 +2766,13 @@ class DocumentPropertiesPanel(QWidget):
         diode = round(self._diode.value(), 6)
         # Non-default values only (a value == its axis default is dropped), so an
         # all-american document keeps an empty map — matching the stored convention.
-        symbol_style = {axis: v for axis, combo in self._style_combos.items()
-                        if (v := combo.currentData()) != _lib.STYLE_DEFAULT.get(axis)}
+        source = sch.symbol_style if defaults is None else defaults
+        symbol_style = {key: value for key, value in source.items() if key not in self._style_combos}
+        for axis, combo in self._style_combos.items():
+            value = combo.currentData()
+            inherited = _lib.style_value(axis, symbol_style)
+            if value != inherited and (defaults is None or axis in source):
+                symbol_style[axis] = value
         if (voltage == sch.voltage_style and current == sch.current_style
                 and siunitx == sch.siunitx and preamble == sch.preamble
                 and symbol_style == sch.symbol_style
@@ -2373,8 +2824,8 @@ class PropertiesPanel(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedWidth(_PANEL_WIDTH)
-        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+        self.setMinimumWidth(_PANEL_WIDTH)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
 
         self._scene: SchematicScene | None = None
 
@@ -2407,7 +2858,7 @@ class PropertiesPanel(QWidget):
         self._scroll = scroll
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         scroll.viewport().setObjectName("inspViewport")
         outer.addWidget(scroll)
 
@@ -2423,6 +2874,9 @@ class PropertiesPanel(QWidget):
         # Ordered section list — order is the visual order in the panel.
         self._sections: list[InspectorSection] = [
             OptionsSection(),
+            PathOptionsSection(),
+            NativeSymbolSection(),
+            BlockParametersSection(),
             NodeTextSection(),
             NodePlacementSection(),
             NodeSizeSection(),

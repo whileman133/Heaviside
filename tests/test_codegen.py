@@ -1651,7 +1651,7 @@ def test_circle_square_emits_circle() -> None:
         fill_color="gray!15",
     )
     src = generate(_schematic(comp))
-    assert r"\draw[fill=gray!15] (1,1) circle (1);" in src
+    assert r"\draw[fill=gray!15, fill opacity=0.5] (1,1) circle (1);" in src
 
 
 def test_circle_nonsquare_emits_ellipse() -> None:
@@ -1726,7 +1726,7 @@ def test_rect_with_fill() -> None:
         span_override=(2.0, 2.0), fill_color="yellow!20",
     )
     src = generate(_schematic(comp))
-    assert r"\draw[fill=yellow!20] (0,0) rectangle (2,2);" in src
+    assert r"\draw[fill=yellow!20, fill opacity=0.5] (0,0) rectangle (2,2);" in src
 
 
 def test_rect_z_order_background_before_draw_block() -> None:
@@ -1975,7 +1975,7 @@ def test_rect_line_style_and_fill_combined() -> None:
         span_override=(2.0, 2.0), line_style="dotted", fill_color="cyan!15",
     )
     src = generate(_schematic(comp))
-    assert r"\draw[dotted, fill=cyan!15] (0,0) rectangle (2,2);" in src
+    assert r"\draw[dotted, fill=cyan!15, fill opacity=0.5] (0,0) rectangle (2,2);" in src
 
 
 # ---------------------------------------------------------------------------
@@ -2426,9 +2426,9 @@ def test_line_width_emitted_for_symbol_component() -> None:
 
 @pytest.mark.parametrize(("kind", "expected"), [
     ("R", "to[R, color=red]"),
-    ("empty diode", "to[empty diode, color=red, fill=yellow]"),
-    ("twoport", "to[twoport, dashed, color=red, fill=yellow]"),
-    ("op amp", "node[op amp, dashed, color=red, fill=yellow]"),
+    ("empty diode", "to[empty diode, color=red, fill=yellow!50]"),
+    ("twoport", "to[twoport, dashed, color=red, fill=yellow!50]"),
+    ("op amp", "node[op amp, dashed, color=red, fill=yellow!50]"),
     ("ground", r"\node[ground, dashed, color=red]"),
     ("short", "to[short]"),
 ])
@@ -2466,6 +2466,8 @@ def test_annotated_symbol_fill_stays_inside_body(tmp_path, voltage_style) -> Non
     def render(options):
         part = _comp("generic", options=options)
         part.line_color, part.fill_color = "red", "yellow"
+        # The pixel mask below measures saturated yellow, so request opaque fill.
+        part.fill_opacity = 1.0
         schematic = _schematic(part)
         schematic.voltage_style = voltage_style
         src = generate(schematic, y_flip=True)
@@ -2668,7 +2670,7 @@ def test_line_color_emits_draw_key_before_fill() -> None:
         mirror=False, span_override=(2.0, 2.0), line_color="red", fill_color=custom,
     )
     src = generate(_schematic(rect))
-    assert (r"\draw[draw=red, fill={rgb,255:red,18;green,52;blue,86}] "
+    assert (r"\draw[draw=red, fill={rgb,255:red,18;green,52;blue,86}, fill opacity=0.5] "
             r"(0,0) rectangle (2,2);") in src
 
     circ = CircleComponent(
@@ -2909,6 +2911,12 @@ def test_label_color_wraps_path_label_values() -> None:
     assert r"v^={\textcolor{blue}{$V$}}" in src
 
 
+def test_label_color_wraps_si_annotation_as_a_quantity() -> None:
+    resistor = _comp("R", options=r"l=$R_1$, a=100 <\ohm>")
+    resistor.label_color = "red"
+    assert r"a={\textcolor{red}{\qty{100}{\ohm}}}" in generate(_schematic(resistor))
+
+
 def test_label_color_replaces_the_inherited_node_text_colour() -> None:
     comp = _comp("vcc", mirror=True, node_text="$V_{cc}$", options="color=blue")
     comp.label_color = "red"
@@ -2969,7 +2977,8 @@ def test_rect_interior_text_braces_are_balanced() -> None:
 def test_rect_fill_opacity_only_with_a_fill() -> None:
     assert "fill opacity=0.4" in generate(_schematic(_rect(fill_color="yellow", fill_opacity=0.4)))
     assert "fill opacity" not in generate(_schematic(_rect(fill_opacity=0.4)))
-    assert "fill opacity" not in generate(_schematic(_rect(fill_color="yellow")))
+    assert "fill opacity=0.5" in generate(_schematic(_rect(fill_color="yellow")))
+    assert "fill opacity" not in generate(_schematic(_rect(fill_color="yellow", fill_opacity=1)))
 
 
 def test_resistor_options_are_emitted_only_when_changed() -> None:
@@ -2995,3 +3004,33 @@ def test_resistor_options_ignored_on_other_kinds() -> None:
     cap.params = {"resistor_width": 1500, "resistor_zigs": 5}
     src = generate(_schematic(cap))
     assert "resistors/" not in src
+
+
+@pytest.mark.parametrize("flip,angle", [(False, 45), (True, -45)])
+def test_diagonal_crossing_uses_rotated_anchors(flip, angle):
+    a = _wire([(0, 4), (4, 0)])
+    b = _wire([(0, 0), (4, 4)])
+    src = generate(_schematic(wires=(a, b)), mark_line_hops=True, y_flip=flip)
+    assert f"jump crossing, rotate={angle}" in src
+    assert "(xing0.west) (xing0.east)" in src
+    first, last = ("south", "north") if flip else ("north", "south")
+    assert f"(xing0.{first}) (xing0.{last})" in src
+
+
+def test_mixed_crossing_keeps_horizontal_arm_on_its_axis():
+    a = _wire([(0, 2), (4, 2)])
+    b = _wire([(0, 0), (4, 4)])
+    src = generate(_schematic(wires=(a, b)), mark_line_hops=True)
+    assert " arc[start angle=" in src
+    assert "(0,2) -- (1.93,2) (1.958,2) -- (4,2)" in src
+    assert "xing0" not in src
+
+
+def test_vertical_shortstack_is_centered_only_in_output():
+    options = r"l={\shortstack{$C_1$\\10\,nF}}"
+    comp = _comp("capacitor", rotation=90, options=options)
+    src = generate(_schematic(comp))
+    assert r"\raisebox{" in src and r"\shortstack{$C_1$\\10\,nF}" in src
+    assert comp.options == options
+    comp.rotation = 0
+    assert r"\raisebox{" not in generate(_schematic(comp))

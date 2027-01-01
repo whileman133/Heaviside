@@ -792,29 +792,50 @@ class _CategoryCard(QFrame):
         super().mousePressEvent(event)
 
 
+class _TileGrid(QWidget):
+    """Reflow existing tiles when the palette's available width changes."""
+
+    def __init__(self, cells, columns):
+        super().__init__()
+        self._cells = cells
+        self._columns = 0
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setSpacing(2)
+        self._arrange(columns)
+
+    def _arrange(self, columns):
+        if columns == self._columns:
+            return
+        for cell in self._cells:
+            self._grid.removeWidget(cell)
+        self._grid.setColumnStretch(self._columns, 0)
+        self._columns = columns
+        for i, cell in enumerate(self._cells):
+            self._grid.addWidget(cell, i // columns, i % columns)
+        self._grid.setColumnStretch(columns, 1)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        columns = max(1, (event.size().width() + 2) // (_TILE_SIZE + 2))
+        self._arrange(columns)
+
+
 def _grid(kinds: list[str], place, cols: int = _ITEM_COLS,  # noqa: ANN001
           *, edit=None, delete=None, add=None, library_menu=None,  # noqa: ANN001
           entries: list[LibraryEntry] = (), place_entry=None,  # noqa: ANN001
           entry_menu=None) -> QWidget:  # noqa: ANN001
-    """A grid of component tiles, *cols* per row, left-aligned.
+    """A left-aligned grid of component tiles, initially *cols* per row.
 
     Custom tiles get the Edit…/Add to Library/Remove from Project menu. When
     ``add`` is given, a trailing "+ New custom component" tile is appended (used in
     the Custom category). Library *entries* follow the kinds as library tiles."""
-    host = QWidget()
-    grid = QGridLayout(host)
-    grid.setContentsMargins(0, 0, 0, 0)
-    grid.setSpacing(2)
     cells = [_ComponentTile(kind, place, edit=edit, delete=delete,
                             library_menu=library_menu) for kind in kinds]
     cells += [_LibraryTile(entry, place_entry, entry_menu) for entry in entries]
     if add is not None:
         cells.append(_AddTile(add))
-    for i, cell in enumerate(cells):
-        grid.addWidget(cell, i // cols, i % cols)
-    # Push tiles to the top-left so partial last rows don't stretch.
-    grid.setColumnStretch(cols, 1)
-    return host
+    return _TileGrid(cells, cols)
 
 
 # ---------------------------------------------------------------------------
@@ -825,6 +846,7 @@ class ComponentPalette(QWidget):
     """Left-panel palette of all component types (spec §10.2)."""
 
     #: Custom-component actions (§5.10), connected by the main window.
+    search_requested = Signal()
     new_custom_requested = Signal()
     edit_custom_requested = Signal(str)    # kind
     delete_custom_requested = Signal(str)  # kind ("Remove from Project")
@@ -836,10 +858,11 @@ class ComponentPalette(QWidget):
     transfer_library_requested = Signal(object, object, bool)  # entry, Library, move
     manage_libraries_requested = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, shortcut_parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedWidth(_PALETTE_WIDTH)
-        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+        self.setMinimumWidth(300)
+        self.resize(_PALETTE_WIDTH, self.height())
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         self.setStyleSheet(
             "ComponentPalette { background-color: %s; }" % theme.SURFACE
         )
@@ -865,9 +888,14 @@ class ComponentPalette(QWidget):
         self._search.setFocusPolicy(Qt.ClickFocus)
         self._search.setStyleSheet(theme.line_edit_qss())
         self._search.textChanged.connect(self._on_search)
-        outer.addWidget(self._search)
-        focus = QShortcut(QKeySequence("Ctrl+F"), self)
+        self._header = QWidget()
+        search_row = QHBoxLayout(self._header)
+        search_row.setContentsMargins(0, 0, 0, 0)
+        search_row.addWidget(self._search)
+        outer.addWidget(self._header)
+        focus = QShortcut(QKeySequence("Ctrl+F"), shortcut_parent or self)
         focus.setContext(Qt.WindowShortcut)
+        focus.activated.connect(self.search_requested)
         focus.activated.connect(self._search.setFocus)
 
         # Top (scrolling) region: categories / active-category / search results.
@@ -1185,6 +1213,11 @@ class ComponentPalette(QWidget):
             edit=self.edit_custom_requested.emit,
             delete=self.delete_custom_requested.emit))
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_in_use_panel") and self._in_use_panel.isVisible():
+            self._resize_in_use()
+
     def _refresh_in_use(self) -> None:
         if self._scene is None:
             return
@@ -1204,14 +1237,16 @@ class ComponentPalette(QWidget):
         visible = bool(kinds) and not self._search.text().strip()
         self._in_use_panel.setVisible(visible)
         if visible:
-            # Size the bottom scroll to its content, capped so it never crowds the
-            # categories; past the cap it scrolls on its own. Computed from the
-            # tile-grid geometry (header + rows of tiles) rather than a sizeHint,
-            # which is unreliable before the panel has been laid out/shown.
-            rows = (len(kinds) + _ITEM_COLS - 1) // _ITEM_COLS
-            content_h = _IN_USE_HEADER_H + rows * (_TILE_SIZE + 2) + 6
-            self._in_use_expanded_h = min(content_h, _IN_USE_MAX_H)
-            self._on_in_use_toggled(self._in_use._toggle.isChecked())
+            self._resize_in_use()
+
+    def _resize_in_use(self) -> None:
+        # Calculate from the available width even before the scroll area is shown.
+        grid = self._in_use.body_layout().itemAt(0).widget()
+        columns = max(1, (self.width() - 24) // (_TILE_SIZE + 2))
+        rows = (len(grid._cells) + columns - 1) // columns
+        content_h = _IN_USE_HEADER_H + rows * (_TILE_SIZE + 2) + 6
+        self._in_use_expanded_h = min(content_h, _IN_USE_MAX_H)
+        self._on_in_use_toggled(self._in_use._toggle.isChecked())
 
     def _on_in_use_toggled(self, expanded: bool) -> None:
         """Shrink the pinned panel to just its header when collapsed, so a

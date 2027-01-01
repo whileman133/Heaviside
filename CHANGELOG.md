@@ -5,9 +5,94 @@ All notable changes to Heaviside are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- The symbol editor targets CircuiTikZ 1.8.5. It includes multi-anode tubes,
+  configurable transistor accessories, variable-input XOR gates, filter
+  styling, separate two-port labels and RF connector dimensions.
+- **Circuit style** in Document properties exposes presets, class dimensions,
+  thickness and fill, pole settings, polarity and crossing defaults.
+- **Configure symbol** captures a placed part's native geometry and pins.
+  Symbol settings include winding styles, transistor accessories, logic ports,
+  chip pin counts, mux/demux sides, rotary switches, displays and instruments.
+- **Path settings** includes passive dimensions, coil counts, winding dots,
+  multiwire counts, end poles and voltage, current and flow controls.
+  Slot editors support two-line text, individual styles and attached notes.
+- **Wire styling** includes colors and custom dash lengths. Right-click a
+  crossing to select a plain gap or jump.
+- **Reusable subcircuits** from selected parts and wires support named terminals
+  and per-instance text parameters. Declared node and path shapes can be imported
+  through Edit. Both use document-owned custom components.
+- Added standalone AC and DC nodes and typeset rectangle interior text.
+  The fallback renderer lays out stacked labels and wrapped text without TeX.
+- Generic diodes, logic ports and surge arresters follow the circuit convention.
+  Fixed variants remain available in the palette.
+- Added custom oscilloscope waveforms, mux/demux background drawings, supply
+  arrow styling, chip number colors and deferred voltage, current and flow notes.
+- **File format 0.18** includes measured symbol configurations, wire colors,
+  crossing overrides and reusable definitions. Updated all bundled examples.
+
+- **Open Recent** on the toolbar and in the File menu lists the ten most
+  recently opened or saved schematics across sessions.
+
+- **Automatic references.** Resistors, capacitors, inductors, transistors and
+  diodes have independent R, C, L, Q and D sequences. Toggle numbering under
+  **Preferences → Appearance**.
+- **Path options.** The generic two-port has a dedicated text field for `t=`.
+  Source annotations expand numeric entries and SI prefixes to volts or amperes.
+- **Paired delimiters.** Typing `$` or `{` in label and option editors, including
+  wire endpoints, places the cursor inside the pair.
+- **La Plata crossings.** Diagonal wires support jumps and plain crossings on
+  the canvas and in exported diagrams.
+- **Resizable panels.** Drag the edges of the component palette and inspector
+  to adjust their widths. Collapse the palette and press Ctrl+F to reopen it.
+
+### Fixed
+
+- Improved grid contrast in both themes and kept placement and style buttons
+  inside the inspector when editing fields.
+- Aligned diagonal canvas labels and annotations with their components, centered
+  amplifier text and corrected vertical shortstack placement in LaTeX.
+
+- Restored missing transistor terminals and distinguished switch and jumper
+  contacts from their path endpoints. Reconfiguring a symbol now preserves
+  connections by pin name. Free wire ends return to the grid when their
+  former pin alignment disappears, so the schematic remains savable.
+- Corrected resistor scaling, capacitor wiper placement and arrowhead size
+  when changing passive dimensions.
+- Load fallback math fonts on the UI thread before submitting render jobs.
+- Schematics with wires attached to off-grid custom pins now reopen using
+  the pin positions saved in the file, even when another document defines
+  a different component with the same name.
+
 ## [0.10.0] - 2026-12-05
 
 ### Added
+
+- **Arc labels.** Add an upright label at the circle centre in Properties or
+  double-click the arc to edit it. The label follows changes to the arc and
+  exports as a separate TikZ node.
+- **Fill opacity.** New fills default to 0.5. Drawing shapes use transparency
+  and circuit symbols use a white colour mix such as `fill=blue!30` at 0.3.
+  Format 0.16 saves opacity for styled components and preserves existing fills
+  from older files. Bundled examples now use 0.16.
+
+- **Rectangle drag.** Drag between opposite corners to size a rectangle while
+  placing it. Click for the default size or press Escape to cancel a drag.
+- **Collapsible panels.** Toggle the palette, inspector, source and preview
+  in **View**. Press **F11** to hide them and the wiring quick-bar, then press
+  it again to restore the previous layout.
+
+- **Scrollable error logs.** LaTeX preview, manual export, and custom
+  component rendering now show the full available compiler log. Select text
+  to copy an excerpt or use **Copy log** to copy the entire message.
+- **Copy CircuiTikZ source.** Press `Ctrl+Alt+C` to copy selected source text
+  or the full source when there is no selection. The **Copy to clipboard**
+  button in the source panel always copies the full source.
+- **Default opened directory.** Set the starting folder for **Open Schematic**
+  under **Preferences → Export**, independently of the save directory.
 
 - **Independent label colors.** Choose a preset or custom color for labels
   separately from the component outline and fill.
@@ -96,6 +181,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Palette right-click menus on macOS.** Hovering an item in a custom
   component's right-click menu no longer hides its text.
+- **Custom muxdemux pins.** Rendering now measures the leads selected by the
+  configured side counts and pin filters. The captured anchors survive save
+  and reload and are used for wire references in CircuiTikZ exports. Edit
+  and re-render existing custom muxdemux definitions to refresh their pins.
 - **Diode appearance controls.** The stroke TVS diode and the standard, empty,
   and stroke IGCT variants offer independent **Line color** and **Fill**.
   The full IGCT offers **Line color** only.

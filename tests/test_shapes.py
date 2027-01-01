@@ -51,7 +51,7 @@ def test_symbol_style_gate() -> None:
     plain = _comp("resistor", line_style="dashed", line_color="red", fill_color="yellow")
     assert symbol_style(plain) == ("", "red", "")
     amp = _comp("op amp", line_style="dashed", line_color="red", fill_color="yellow")
-    assert symbol_style(amp) == ("dashed", "red", "yellow")
+    assert symbol_style(amp) == ("dashed", "red", "yellow!50")
     assert symbol_style(_comp("op amp")) == ("", "", "")
 
 
@@ -78,7 +78,7 @@ def _yellow_pixels(img: QImage) -> int:
     for y in range(img.height()):
         for x in range(img.width()):
             c = img.pixelColor(x, y)
-            if c.red() > 200 and c.green() > 200 and c.blue() < 120:
+            if c.red() > 200 and c.green() > 200 and c.blue() < 160:
                 n += 1
     return n
 
@@ -89,6 +89,7 @@ def test_fill_paints_a_shaped_symbol_but_is_ignored_on_a_plain_one(_app) -> None
     res = scene.place_component("resistor", (9.0, 3.0))
     for comp in (amp, res):
         scene.set_fill_color(comp.id, "yellow")
+    scene.edit_label_setting(amp.id, "fill_opacity", 1.0)
     assert _yellow_pixels(_render(scene, amp.id)) > 200
     assert _yellow_pixels(_render(scene, res.id)) == 0
 
@@ -160,6 +161,7 @@ def test_fill_applies_from_appearance_in_default_document(_app, kind, filled_key
     from app.ui.properties import FillBorderSection, PropertiesPanel
 
     scene = SchematicScene()
+    scene.auto_number_passives = False
     comp = scene.place_component(kind, (0.0, 0.0))
     panel = PropertiesPanel()
     panel.set_scene(scene)
@@ -172,7 +174,7 @@ def test_fill_applies_from_appearance_in_default_document(_app, kind, filled_key
     section._fill.set_value("yellow")
     section._commit()
 
-    assert f"to[{filled_keyword}, color=red, fill=yellow]" in generate(scene.schematic)
+    assert f"to[{filled_keyword}, color=red, fill=yellow!50]" in generate(scene.schematic)
     assert _yellow_pixels(_render(scene, comp.id)) > 20
     scene.undo()
     assert f"to[{kind}]" in generate(scene.schematic)
@@ -183,6 +185,7 @@ def test_american_resistors_ignore_existing_fill(_app, kind):
     from app.codegen.circuitikz import generate
 
     scene = SchematicScene()
+    scene.auto_number_passives = False
     part = scene.place_component(kind, (0.0, 0.0))
     plain = _render(scene, part.id)
     scene.set_fill_color(part.id, "yellow")
@@ -203,7 +206,7 @@ def test_igct_line_color_and_fill_capabilities(_app, kind):
     scene.set_fill_color(comp.id, "yellow")
     has_fill = kind != "full igct"
     assert style_capabilities(comp) == (False, True, has_fill)
-    expected = f"to[{kind}, color=red" + (", fill=yellow]" if has_fill else "]")
+    expected = f"to[{kind}, color=red" + (", fill=yellow!50]" if has_fill else "]")
     assert expected in generate(scene.schematic)
 
 
@@ -403,6 +406,7 @@ def test_generic_and_fixed_resistor_styles_can_be_mixed(_app, generic, american,
     from app.codegen.circuitikz import generate
 
     scene = SchematicScene()
+    scene.auto_number_passives = False
     for x, kind in enumerate((generic, american, european)):
         part = scene.place_component(kind, (x * 4, 0))
         scene.set_fill_color(part.id, "yellow")
@@ -410,14 +414,47 @@ def test_generic_and_fixed_resistor_styles_can_be_mixed(_app, generic, american,
     plain = generate(scene.schematic)
     assert f"to[{generic}]" in plain
     assert f"to[{american}]" in plain
-    assert f"to[{european}, fill=yellow]" in plain
+    assert f"to[{european}, fill=yellow!50]" in plain
     assert "resistor=european" not in plain
 
     scene.schematic.symbol_style = {"resistors": "european"}
     styled = generate(scene.schematic)
     assert r"\ctikzset{resistor=european}" in styled
-    assert f"to[{generic}, fill=yellow]" in styled
+    assert f"to[{generic}, fill=yellow!50]" in styled
     assert f"to[{american}]" in styled
-    assert f"to[{european}, fill=yellow]" in styled
+    assert f"to[{european}, fill=yellow!50]" in styled
     items = [scene._comp_items[part.id] for part in scene.schematic.components]
     assert [item._geometry_kind() for item in items] == [f"{generic}:european", american, european]
+
+
+def test_fill_opacity_follows_capabilities_and_undo(_app):
+    from app.codegen.circuitikz import generate
+    from app.ui.properties import FillBorderSection, PropertiesPanel
+
+    scene = SchematicScene()
+    scene.auto_number_passives = False
+    panel = PropertiesPanel()
+    panel.set_scene(scene)
+    section = next(s for s in panel._sections if isinstance(s, FillBorderSection))
+    for kind, visible in (("R", False), ("rect", True), ("capacitor", True)):
+        part = scene.place_component(kind, (0, 0))
+        panel.show_component(part.id)
+        assert section._opacity.isHidden() != visible
+        if visible:
+            assert section._opacity.value() == 0.5
+    scene.set_fill_color(part.id, "blue")
+    section._opacity.setValue(0.3)
+    assert "to[capacitor, fill=blue!30]" in generate(scene.schematic)
+    scene.undo()
+    assert "to[capacitor, fill=blue!50]" in generate(scene.schematic)
+    scene.redo()
+    assert "to[capacitor, fill=blue!30]" in generate(scene.schematic)
+
+
+def test_symbol_opacity_preserves_tints_and_custom_rgb():
+    from app.components.style import symbol_fill_color
+
+    assert symbol_fill_color("blue!20", 0.5) == "blue!10"
+    assert symbol_fill_color("{rgb,255:red,0;green,255;blue,55}", 0.4) == (
+        "{rgb,255:red,153;green,255;blue,175}"
+    )

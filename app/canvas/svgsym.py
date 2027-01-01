@@ -44,14 +44,16 @@ The SVG y-axis matches Qt's (y increases downward), so no axis flip is needed.
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
+from PySide6.QtCore import QPointF
 from PySide6.QtGui import QPainterPath, QTransform
 
 from app.canvas.style import GRID_PX, GEOMETRY_PATH, SVG_PT_PER_GU
-from app.components import library
+from app.components import controls, library, resistors
 
 # ---------------------------------------------------------------------------
 # Geometry loading
@@ -275,7 +277,29 @@ def is_thick(stroke_width: float) -> bool:
     return stroke_width >= _THICK_THRESHOLD
 
 
-def _resistor_zigzags(path: QPainterPath, count: int) -> QPainterPath:
+def _scaled_arrow(paths, index, transform):
+    """Keep an arrowhead at PGF's physical size while resizing the shaft."""
+    head = paths[index + 1].path.elementAt(0)
+    tip = QPointF(head.x, head.y)
+    shaft = paths[index].path
+    start = shaft.elementAt(0)
+    end = shaft.elementAt(1)
+    tail = QPointF(start.x, start.y)
+    shortened = QPointF(end.x, end.y)
+    if math.hypot(tip.x() - tail.x(), tip.y() - tail.y()) < math.hypot(tip.x() - end.x, tip.y() - end.y):
+        tail, shortened = shortened, tail
+    original = tip - tail
+    target = transform.map(tip)
+    origin = transform.map(tail)
+    vector = target - origin
+    angle = math.degrees(math.atan2(vector.y(), vector.x()) - math.atan2(original.y(), original.x()))
+    head_transform = QTransform().translate(target.x(), target.y()).rotate(angle).translate(-tip.x(), -tip.y())
+    line = QPainterPath(origin)
+    line.lineTo(head_transform.map(shortened))
+    return line, head_transform.map(paths[index + 1].path)
+
+
+def _resistor_zigzags(path: QPainterPath, count: int, stub: float, scale: float) -> QPainterPath:
     """Replace the last subpath when it is CircuiTikZ's three-cycle zigzag."""
     end = path.elementCount()
     if end < 8:
@@ -299,23 +323,35 @@ def _resistor_zigzags(path: QPainterPath, count: int) -> QPainterPath:
     first, crest, trough, last = points[0], points[1], points[2], points[-1]
     left = crest.x - (trough.x - crest.x) / 2
     right = points[-2].x + (trough.x - crest.x) / 2
-    result.moveTo(first.x, first.y)
+    # The short overlap with each lead is half a stroke width in physical units.
+    left_overlap = (left - first.x) / scale
+    right_overlap = (last.x - right) / scale
+    result.moveTo(left - left_overlap, first.y)
+    outer_right = right
+    if stub:
+        space = (right - left) * stub
+        left += space
+        right -= space
+        result.lineTo(left - left_overlap, first.y)
     for i in range(2 * count):
         x = left + (right - left) * (2 * i + 1) / (4 * count)
         result.lineTo(x, crest.y if i % 2 == 0 else trough.y)
-    result.lineTo(last.x, last.y)
+    if stub:
+        result.lineTo(right + right_overlap, last.y)
+    result.lineTo(outer_right + right_overlap, last.y)
     return result
 
 
 @lru_cache(maxsize=512)
 def resistor_paths(kind: str, span: float, sx: float, sy: float, wiper: float,
-                   zigs: int, *, filled: bool) -> tuple[SymbolPath, ...]:
+                   zigs: int, *, filled: bool, stub: float = 0, internal: float = 1) -> tuple[SymbolPath, ...]:
     """Resize native resistor paths about the body centre and keep leads fixed."""
     paths = symbol_paths(kind, filled=filled)
     center = span / 2
     transform = QTransform().translate(center, 0).scale(sx, sy).translate(-center, 0)
     result = []
-    for sym in paths:
+    arrows = {}
+    for i, sym in enumerate(paths):
         path = sym.path
         bounds = path.boundingRect()
         if bounds.height() < 0.01 and abs(bounds.top()) < 0.01 and bounds.width() > span - 0.1:
@@ -333,11 +369,31 @@ def resistor_paths(kind: str, span: float, sx: float, sy: float, wiper: float,
 
         # A potentiometer's arrow is vertical and centred in the native asset.
         shifted = wiper if abs(bounds.center().x() - center) < 0.1 and bounds.bottom() < -0.1 else 0
-        if zigs != 3:
-            path = _resistor_zigzags(path, zigs)
+        if zigs != 3 or stub or sx != 1:
+            path = _resistor_zigzags(path, zigs, stub, sx)
+        if internal != 1 and i == 6 and path.elementCount() >= 8:
+            # Only the inner zigzag shrinks. Its two horizontal stubs still
+            # terminate at the outer circle and its height scales twice.
+            scaled = QPainterPath()
+            for n in range(path.elementCount()):
+                pt = path.elementAt(n)
+                x = center + (pt.x - center) * internal
+                if n in (0, 2):
+                    edge = resistors.DEFAULT_BODY_WIDTH_GU * GRID_PX / 2
+                    sign = -1 if pt.x < center else 1
+                    x = center + sign * edge + (pt.x - center - sign * edge) / sx
+                (scaled.moveTo if pt.isMoveTo() else scaled.lineTo)(x, pt.y * internal ** 2)
+            path = scaled
+        elif internal != 1 and i == 7:
+            path = QTransform().translate(center, 0).scale(internal, internal).translate(-center, 0).map(path)
         local = QTransform(transform)
         if shifted:
             local *= QTransform.fromTranslate(shifted, 0)
+        if i in (2, 4) and path.elementCount() == 2 and i + 1 < len(paths) and paths[i + 1].filled:
+            arrows[i], arrows[i + 1] = _scaled_arrow(paths, i, local)
+        if i in arrows:
+            result.append(replace(sym, path=arrows[i]))
+            continue
         if sym.glyph:
             delta = local.map(bounds.center()) - bounds.center()
             local = QTransform.fromTranslate(delta.x(), delta.y())
@@ -362,6 +418,138 @@ def seven_segment_paths(kind: str, mask: str, *, filled: bool = False) -> tuple[
                 replace(last, fill_color="#f00"),
             )
     return tuple(paths)
+
+
+def scale_paths(paths, scale, span):
+    """Scale a body about its centre while retaining the two axial endpoints."""
+    center = span / 2
+    transform = QTransform().translate(center, 0).scale(scale, scale).translate(-center, 0)
+    result = []
+    for sym in paths:
+        path = sym.path
+        bounds = path.boundingRect()
+        if span and bounds.height() < 0.01 and abs(bounds.top()) < 0.01:
+            lead = QPainterPath()
+            for index in range(path.elementCount()):
+                pt = path.elementAt(index)
+                x = pt.x if min(abs(pt.x), abs(pt.x - span)) < .1 else center + (pt.x - center) * scale
+                (lead.moveTo if pt.isMoveTo() else lead.lineTo)(x, pt.y)
+            result.append(replace(sym, path=lead))
+        else:
+            result.append(replace(sym, path=transform.map(path),
+                                  clip=transform.map(sym.clip) if sym.clip else None))
+    return tuple(result)
+
+
+def passive_paths(comp, geometry_kind: str, paths: tuple[SymbolPath, ...]) -> tuple[SymbolPath, ...]:
+    """Keep lead endpoints fixed and rebuild the coil arcs at the selected pitch."""
+    from app.components.style import option_values
+
+    style = "cute" if geometry_kind.endswith(":cute") or comp.kind == "cute choke" else (
+        "european" if geometry_kind.endswith(":european") else "american")
+    sx, sy, count = controls.dimensions(comp, style)
+    values = option_values(comp.options)
+    if not paths or (sx == sy == 1 and not any(key.startswith(("capacitors/", "inductors/", "bipoles/")) or key == "twolineschoke"
+                            for key in values)):
+        return paths
+    center = GRID_PX
+    result = []
+    arrow = None
+    coil_index = 3 if comp.kind == "vL" and style == "cute" else 1
+    for i, sym in enumerate(paths):
+        path = sym.path
+        bounds = path.boundingRect()
+        if i == 0 and bounds.height() < 0.01:
+            lead = QPainterPath()
+            for j in range(path.elementCount()):
+                point = path.elementAt(j)
+                x = point.x if min(abs(point.x), abs(point.x - 2 * center)) < 0.1 else center + (point.x - center) * sx
+                (lead.moveTo if point.isMoveTo() else lead.lineTo)(x, point.y)
+            result.append(replace(sym, path=lead))
+            continue
+        transform = QTransform().translate(center, 0).scale(sx, sy).translate(-center, 0)
+        if i == coil_index and count:
+            width = 1.4 * GRID_PX * (0.6 if style == "cute" else 0.8) * sx
+            # CircuiTikZ draws the first and last arcs half a stroke beyond
+            # the leads, with a small vertical offset at the baseline.
+            stroke = sym.stroke_width * PX_PER_PT
+            width += stroke
+            baseline = 0.2 * stroke
+            height = 0.21 * GRID_PX * sy
+            if style == "cute":
+                shape = "cutechoke" if comp.kind == "cute choke" else ("vcuteinductor" if comp.kind == "vL" else "cuteinductor")
+                prefix = "bipoles/" + shape + "/"
+                aspect = controls.numeric(values, prefix + "coil aspect", 0.5)
+                lower = controls.numeric(values, prefix + "lower coil height", 0.3 if comp.kind == "vL" else 0.15)
+                lower *= GRID_PX * (0.35 if comp.kind == "vL" else 0.7)
+                lower *= controls.numeric(values, "inductors/scale", 1) * controls.class_scale(comp)
+                small = width * aspect / (count - 1)
+            else:
+                small = lower = 0
+            large = (width + small * (count - 1)) / count
+            x = center - width / 2
+            path = QPainterPath(QPointF(x, baseline))
+            for turn in range(count):
+                path.arcTo(x, baseline - height, large, height * 2, 180, -180)
+                x += large
+                if turn < count - 1 and small:
+                    path.arcTo(x - small, baseline - lower, small, 2 * lower, 0, -180)
+                    x -= small
+            result.append(replace(sym, path=path))
+            continue
+        if comp.kind == "vL":
+            shaft = {"american": 2, "cute": 1, "european": 3}[style]
+            if i == shaft:
+                scale = controls.numeric(values, "inductors/scale", 1) * controls.class_scale(comp)
+                height, lower = controls.variable_coil_heights(values, style)
+                top = -0.7 * GRID_PX * height * scale
+                bottom = 0.7 * GRID_PX * lower * scale
+                origin = paths[i + 1].path.elementAt(0).y
+                factor = (bottom - top) / (path.elementAt(0).y - origin)
+                transform = QTransform().translate(center, top).scale(sx, factor).translate(-center, -origin)
+                arrow = _scaled_arrow(paths, i, transform)
+            if i in (shaft, shaft + 1):
+                result.append(replace(sym, path=arrow[i - shaft]))
+                continue
+        if comp.kind == "sL" and style == "cute" and i == 2:
+            lower = controls.numeric(values, "bipoles/cuteinductor/lower coil height", .15)
+            scale = controls.numeric(values, "inductors/scale", 1) * controls.class_scale(comp)
+            modified = QPainterPath()
+            for n in range(path.elementCount()):
+                pt = path.elementAt(n)
+                x = center + (pt.x - center) * sx
+                y = pt.y * (sy if pt.y < 0 else scale * lower / .15)
+                (modified.moveTo if pt.isMoveTo() else modified.lineTo)(x, y)
+            result.append(replace(sym, path=modified))
+            continue
+        if comp.kind == "curved capacitor" and i == 1:
+            bend = controls.numeric(values, "bipoles/ccapacitor/bend width", 1.1) / 1.1
+            transform.translate(bounds.right(), 0).scale(bend, 1).translate(-bounds.right(), 0)
+        if comp.kind == "variable capacitor" and i >= 2:
+            # PGF changes the shaft angle but retains the physical size of the tip.
+            factor = controls.capacitor_wiper_scale(comp)
+            if i == 2:
+                arrow = _scaled_arrow(paths, i, transform.translate(center, 0).scale(factor, 1).translate(-center, 0))
+            result.append(replace(sym, path=arrow[i - 2]))
+            continue
+        if comp.kind == "ecapacitor" and sym.glyph:
+            # The plus sign stays at its original font size and is right-aligned.
+            reference = QPointF(bounds.right(), bounds.center().y())
+            delta = transform.map(reference) - reference
+            transform = QTransform.fromTranslate(delta.x(), delta.y())
+        if comp.kind == "cute choke" and i == 2:
+            prefix = "bipoles/cutechoke/"
+            height = 0.21 * GRID_PX * sy
+            y = 0.2 * sym.stroke_width * PX_PER_PT - height * controls.numeric(values, prefix + "cdist", 1.3)
+            thickness = sym.stroke_width * controls.numeric(values, prefix + "cthick", 1)
+            for line_index in range(2 if "twolineschoke" in values else 1):
+                offset = line_index * height * controls.numeric(values, prefix + "cstep", 0.3)
+                line = QPainterPath(QPointF(center - 0.42 * GRID_PX * sx, y - offset))
+                line.lineTo(center + 0.42 * GRID_PX * sx, y - offset)
+                result.append(replace(sym, path=line, stroke_width=thickness))
+            continue
+        result.append(replace(sym, path=transform.map(path), clip=transform.map(sym.clip) if sym.clip else None))
+    return tuple(result)
 
 
 @lru_cache(maxsize=None)
@@ -389,11 +577,15 @@ def symbol_paths(kind: str, *, filled: bool = False) -> tuple[SymbolPath, ...]:
         if key not in _geometry():
             return ()
         entry = _geometry()[key]
-    xform = _local_transform()
+    return geometry_paths(entry, filled=filled)
 
+
+def geometry_paths(entry: dict, *, filled: bool = False) -> tuple[SymbolPath, ...]:
+    """Convert a saved native snapshot without modifying the global symbol cache."""
+    xform = _local_transform()
     out: list[SymbolPath] = []
     if filled and "filled_paths" not in entry:
-        return symbol_paths(kind)
+        filled = False
     for p in entry["filled_paths" if filled else "paths"]:
         local = xform.map(parse_path(p["d"]))
         # A bare path (default/solid fill) is a filled body; only an explicit
@@ -432,8 +624,12 @@ def body_fill_index(kind: str) -> int | None:
     ``scripts/find_fillable_kinds.py``). Painting only this path keeps leads and
     decorations in their own colour.
     """
+    return body_fill_index_for_paths(symbol_paths(kind))
+
+
+def body_fill_index_for_paths(paths: tuple[SymbolPath, ...]) -> int | None:
     best: tuple[float, int] | None = None
-    for idx, sp in enumerate(symbol_paths(kind)):
+    for idx, sp in enumerate(paths):
         if sp.glyph:
             continue
         for poly in sp.path.toSubpathPolygons():

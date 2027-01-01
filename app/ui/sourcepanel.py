@@ -9,8 +9,10 @@ change.
 from __future__ import annotations
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtGui import QFontDatabase, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
+    QToolButton,
     QWidget,
     QVBoxLayout,
     QHBoxLayout,
@@ -28,7 +30,8 @@ _DEBOUNCE_MS = 300
 class SourcePanel(QWidget):
     """Bottom panel with live CircuiTikZ source (spec §10.4)."""
 
-    def __init__(self, parent: QWidget | None = None, preferences=None) -> None:
+    def __init__(self, parent: QWidget | None = None, preferences=None, *,
+                 shortcut_parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
@@ -55,6 +58,12 @@ class SourcePanel(QWidget):
         self._title = QLabel("CircuiTikZ Source")
         header_row.addWidget(self._title)
         header_row.addStretch(1)
+        self._copy_button = QToolButton()
+        self._copy_button.setText("Copy to clipboard")
+        self._copy_button.setCursor(Qt.PointingHandCursor)
+        self._copy_button.setToolTip("Copy the entire CircuiTikZ source")
+        self._copy_button.clicked.connect(self.copy_all)
+        header_row.addWidget(self._copy_button)
         layout.addWidget(self._header)
 
         # Read-only source text area (the panel frame provides the border).
@@ -74,6 +83,10 @@ class SourcePanel(QWidget):
         self._text.setFont(mono)
         layout.addWidget(self._text, 1)
 
+        self._copy_shortcut = QShortcut(QKeySequence("Ctrl+Alt+C"), shortcut_parent or self)
+        self._copy_shortcut.setContext(Qt.WindowShortcut)
+        self._copy_shortcut.activated.connect(self.copy_selection_or_all)
+
         self.apply_theme()
 
     def apply_theme(self) -> None:
@@ -81,10 +94,23 @@ class SourcePanel(QWidget):
         self.setStyleSheet(theme.panel_frame_qss("srcPanel"))
         self._header.setStyleSheet(theme.panel_header_qss())
         self._title.setStyleSheet(theme.panel_title_qss())
+        self._copy_button.setStyleSheet(theme.icon_button_qss() + f"QToolButton {{ color: {theme.TEXT}; }}")
         self._text.setStyleSheet(
             f"QPlainTextEdit {{ background: {theme.SURFACE}; color: {theme.TEXT}; "
             f"border: none; padding: 4px 6px; }}" + theme.scrollbar_qss()
         )
+
+    def copy_selection_or_all(self) -> None:
+        if self._text.textCursor().hasSelection():
+            self._text.copy()
+        else:
+            self.copy_all()
+
+    def copy_all(self) -> None:
+        if self._debounce.isActive():
+            self._debounce.stop()
+            self._refresh()
+        QApplication.clipboard().setText(self._text.toPlainText())
 
     def set_scene(self, scene: SchematicScene) -> None:
         self._scene = scene

@@ -1197,6 +1197,7 @@ def test_begin_paste_empty_clipboard_is_noop(scene: SchematicScene):
 def test_node_text_renders_on_canvas_for_node_style(scene: SchematicScene):
     """Setting node_text on a node-style component shows its on-canvas {…} label;
     clearing it hides the label again (the edit is visible without compiling)."""
+    scene.auto_number_passives = False
     comp = scene.place_component("npn", (3.0, 3.0))
     item = scene._comp_items[comp.id]
     assert not item._node_text_item.isVisible()       # empty by default
@@ -2836,6 +2837,7 @@ def test_options_item_created(scene: SchematicScene):
 
 def test_empty_options_item_hidden(scene: SchematicScene):
     """The options child is hidden when options is empty."""
+    scene.auto_number_passives = False
     comp = scene.place_component("R", (0.0, 0.0))
     item = scene._comp_items[comp.id]
     assert not item._options_item.isVisible()
@@ -3186,6 +3188,7 @@ def test_voltage_decoration_axis_follows_traversal(scene: SchematicScene):
 
 def test_options_undo_hides_slots(scene: SchematicScene):
     """Undoing an options edit hides the slot labels again."""
+    scene.auto_number_passives = False
     comp = scene.place_component("R", (0.0, 0.0))
     scene.edit_component_options(comp.id, "l=$R_1$")
     item = scene._comp_items[comp.id]
@@ -4568,7 +4571,7 @@ def test_batch_groups_edits_into_one_undo_step(scene: SchematicScene):
 
     scene.undo()  # single step
     opts = {c.id: c.options for c in scene.schematic.components}
-    assert opts[a.id] == "" and opts[b.id] == ""
+    assert opts[a.id] == "l=$R_1$" and opts[b.id] == "l=$R_2$"
 
 
 def test_batch_with_single_edit_is_not_wrapped(scene: SchematicScene):
@@ -4578,7 +4581,7 @@ def test_batch_with_single_edit_is_not_wrapped(scene: SchematicScene):
         scene.edit_component_options(a.id, "l=$R$")
     assert scene.schematic.components[0].options == "l=$R$"
     scene.undo()
-    assert scene.schematic.components[0].options == ""
+    assert scene.schematic.components[0].options == "l=$R_1$"
 
 
 def test_shift_click_adds_to_selection(scene: SchematicScene):
@@ -4737,7 +4740,7 @@ def test_batch_records_without_reexecuting(scene: SchematicScene):
     assert scene._component_by_id(a.id).options == "l=$R_2$"
     assert scene._stack.undo_count == before + 1          # one macro recorded
     scene.undo()
-    assert scene._component_by_id(a.id).options == ""
+    assert scene._component_by_id(a.id).options == "l=$R_1$"
     scene.redo()
     assert scene._component_by_id(a.id).options == "l=$R_2$"
 
@@ -5193,6 +5196,36 @@ def _drag_place(scene: SchematicScene, start, end, *, release_at=None):
     scene.mouseReleaseEvent(rel)
 
 
+@pytest.mark.parametrize("end", [(5.25, 4.5), (-1.25, -2.0), (1.75, 4.5), (5.25, -2.0)])
+def test_rectangle_drag_sizes_from_opposite_corners(scene: SchematicScene, end):
+    scene.start_placement("rect")
+    _drag_place(scene, (2.0, 3.0), (4.0, 5.0), release_at=end)
+    box, = scene.schematic.components
+    assert box.position == (2.0, 3.0)
+    assert box.span_override == (end[0] - 2.0, end[1] - 3.0)
+    assert scene.mode == Mode.PLACE
+    assert scene._ghost.component.span_override is None
+    scene.undo()
+    assert not scene.schematic.components
+
+
+def test_rectangle_drag_preview_cancel_and_click(scene: SchematicScene):
+    from PySide6.QtWidgets import QGraphicsSceneMouseEvent
+
+    scene.start_placement("rect")
+    _press(scene, (1.0, 1.0))
+    move = QGraphicsSceneMouseEvent(QGraphicsSceneMouseEvent.GraphicsSceneMouseMove)
+    move.setButtons(Qt.LeftButton)
+    move.setScenePos(scene.gu_to_scene(1.25, 3.0))
+    scene.mouseMoveEvent(move)
+    assert scene._ghost.component.span_override == (0.25, 2.0)
+    scene.enter_select_mode()
+    assert not scene.schematic.components
+    scene.start_placement("rect")
+    _drag_place(scene, (1.0, 1.0), (1.0, 1.0))
+    assert scene.schematic.components[0].span_override is None
+
+
 def test_drag_to_place_sets_length_from_endpoints(scene: SchematicScene):
     """Pressing at (0,0) and releasing at (5,0) places one resistor whose pins
     are exactly the two endpoints (like CircuiTikZ ``(0,0) to[R] (5,0)``), as a
@@ -5254,3 +5287,68 @@ def test_drag_to_place_escape_mid_drag_keeps_default_visible(scene: SchematicSce
     scene.set_mode(Mode.SELECT)                        # Esc
     assert scene._comp_items[rid].isVisible()
     assert scene.schematic.components[0].rotation == 0
+
+
+def test_passive_reference_sequences_and_paste(scene: SchematicScene):
+    resistor = scene.place_component("R", (0, 0))
+    scene.place_component("capacitor", (0, 2))
+    scene.place_component("european resistor", (0, 4))
+    scene.place_component("L", (0, 6))
+    scene.place_component("ecapacitor", (0, 8))
+    assert [c.options for c in scene.schematic.components] == [
+        "l=$R_1$", "l=$C_1$", "l=$R_2$", "l=$L_1$", "l=$C_2$",
+    ]
+    scene._comp_items[resistor.id].setSelected(True)
+    scene.copy_selection()
+    scene.paste(at=(6, 0))
+    assert scene.schematic.components[-1].options == "l=$R_3$"
+    scene.undo()
+    scene.redo()
+    assert scene.schematic.components[-1].options == "l=$R_3$"
+    scene.auto_number_passives = False
+    assert not scene.place_component("R", (6, 2)).options
+    assert scene.schematic.components[0].options == "l=$R_1$"
+    scene.auto_number_passives = True
+    scene.place_component("R", (6, 4), options="l=$R_9$")
+    assert scene.place_component("R", (6, 6)).options == "l=$R_{10}$"
+
+
+def test_inline_editor_pairs_math_and_expands_annotation(scene: SchematicScene):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QKeyEvent
+
+    part = scene.place_component("capacitor", (0, 0))
+    item = scene._comp_items[part.id]
+    item.begin_options_edit()
+    editor = item._options_item
+    editor.setPlainText("l=")
+    cursor = editor.textCursor()
+    cursor.movePosition(cursor.MoveOperation.End)
+    editor.setTextCursor(cursor)
+    editor.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Dollar, Qt.ShiftModifier, "$"))
+    assert editor.toPlainText() == "l=$$"
+    assert editor.textCursor().position() == 3
+    editor.setPlainText("l=$C_1$\na=68p")
+    editor.end_edit()
+    assert scene.schematic.components[0].options == r"l=$C_1$, a=68 <\pF>"
+
+
+def test_transistor_and_diode_reference_sequences(scene):
+    q = scene.place_component("npn", (0, 0))
+    assert q.node_text == "$Q_1$" and not q.options
+    assert scene.place_component("pmos", (4, 0)).node_text == "$Q_2$"
+    assert scene.place_component("empty diode", (0, 4)).options == "l=$D_1$"
+    assert scene.place_component("full led", (4, 4)).options == "l=$D_2$"
+    scene._comp_items[q.id].setSelected(True)
+    scene.copy_selection()
+    scene.paste(at=(8, 0))
+    assert scene.schematic.components[-1].node_text == "$Q_3$"
+
+
+def test_diagonal_labels_and_amplifier_text(scene):
+    part = scene.place_component("R", (0, 0), rotation=45, options=r"l=$R_2$, a=10 <\ohm>")
+    item = scene._comp_items[part.id]
+    for slot in item._slot_items:
+        assert abs(slot.sceneTransform().m12()) == pytest.approx(2**-0.5)
+    amp = scene.place_component("op amp", (4, 4))
+    assert scene._comp_items[amp.id]._node_text_fraction() == (0.6, 0.5)

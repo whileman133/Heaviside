@@ -51,6 +51,9 @@ _KEY_AUTO_EPS = "export/auto_eps_on_save"
 _KEY_AUTO_SVG = "export/auto_svg_on_save"
 _KEY_AUTO_PNG = "export/auto_png_on_save"
 _KEY_SAVE_DIRECTORY = "export/default_save_directory"
+_KEY_RECENT_FILES = "files/recent"
+_RECENT_FILE_LIMIT = 10
+_KEY_OPEN_DIRECTORY = "export/default_open_directory"
 _KEY_PNG_DPI = "export/png_dpi"
 
 #: Default raster resolution for PNG copy/export — 300 dpi is publication grade.
@@ -59,6 +62,7 @@ _DEFAULT_PNG_DPI = 300
 _PNG_DPI_MIN = 72
 _PNG_DPI_MAX = 1200
 _KEY_DARK_OVERRIDE = "display/dark_override"
+_KEY_AUTO_NUMBER_PASSIVES = "appearance/auto_number_passives"
 _KEY_FORCE_ZIAMATH = "render/force_ziamath"
 _KEY_CHECK_UPDATES = "updates/check_on_startup"
 _KEY_SKIPPED_VERSION = "updates/skipped_version"
@@ -138,12 +142,34 @@ class Preferences:
         self._settings = settings if settings is not None else QSettings()
 
     @property
+    def recent_files(self) -> list[Path]:
+        """Most recently opened or saved schematics, newest first."""
+        paths = self._settings.value(_KEY_RECENT_FILES, [], type=list)
+        return [Path(path) for path in paths if isinstance(path, str)
+                and Path(path).suffix.lower() == ".hv"][:_RECENT_FILE_LIMIT]
+
+    def remember_file(self, path: Path) -> None:
+        if path.suffix.lower() != ".hv":
+            return
+        path = path.resolve()
+        recent = [path, *(other for other in self.recent_files if other != path)]
+        self._settings.setValue(_KEY_RECENT_FILES, [str(p) for p in recent[:_RECENT_FILE_LIMIT]])
+
+    @property
     def default_save_directory(self) -> str:
         return self._settings.value(_KEY_SAVE_DIRECTORY, "", type=str)
 
     @default_save_directory.setter
     def default_save_directory(self, value: str) -> None:
         self._settings.setValue(_KEY_SAVE_DIRECTORY, value)
+
+    @property
+    def default_open_directory(self) -> str:
+        return self._settings.value(_KEY_OPEN_DIRECTORY, "", type=str)
+
+    @default_open_directory.setter
+    def default_open_directory(self, value: str) -> None:
+        self._settings.setValue(_KEY_OPEN_DIRECTORY, value)
 
     # -- Auto-export on save -------------------------------------------------
 
@@ -246,6 +272,14 @@ class Preferences:
             self._settings.setValue(_KEY_DARK_OVERRIDE, "dark" if value else "light")
 
     # -- Rendering -----------------------------------------------------------
+
+    @property
+    def auto_number_passives(self) -> bool:
+        return _to_bool(self._settings.value(_KEY_AUTO_NUMBER_PASSIVES), default=True)
+
+    @auto_number_passives.setter
+    def auto_number_passives(self, value: bool) -> None:
+        self._settings.setValue(_KEY_AUTO_NUMBER_PASSIVES, bool(value))
 
     @property
     def force_ziamath(self) -> bool:
@@ -376,14 +410,12 @@ class PreferencesDialog(QDialog):
             page_layout.addStretch(1)
             return page
 
-        destination = QGroupBox("Default save directory")
-        destination_row = QHBoxLayout(destination)
-        self._save_directory = QLineEdit(prefs.default_save_directory)
-        self._save_directory.setPlaceholderText("Use the usual save locations")
-        destination_row.addWidget(self._save_directory, 1)
-        browse = QPushButton("Browse…")
-        browse.clicked.connect(self._browse_save_directory)
-        destination_row.addWidget(browse)
+        opened, self._open_directory = self._directory_picker(
+            "Default opened directory", prefs.default_open_directory,
+        )
+        destination, self._save_directory = self._directory_picker(
+            "Default save directory", prefs.default_save_directory,
+        )
 
         group = QGroupBox("Auto-export on save")
         group_layout = QVBoxLayout(group)
@@ -441,6 +473,11 @@ class PreferencesDialog(QDialog):
         render_layout = QVBoxLayout(render_group)
         render_layout.setSpacing(6)
 
+        self._chk_auto_number_passives = QCheckBox(
+            "Automatically label and number resistors, capacitors, inductors, transistors and diodes"
+        )
+        self._chk_auto_number_passives.setChecked(prefs.auto_number_passives)
+        render_layout.addWidget(self._chk_auto_number_passives)
         self._chk_force_ziamath = QCheckBox(
             "Force the built-in (ziamath) label renderer"
         )
@@ -510,7 +547,7 @@ class PreferencesDialog(QDialog):
             edit.textChanged.connect(lambda _t="", n=name: self._update_tool_status(n))
             self._update_tool_status(name)
 
-        tabs.addTab(_page(destination, group), "Export")
+        tabs.addTab(_page(opened, destination, group), "Export")
         tabs.addTab(_page(render_group), "Appearance")
         tabs.addTab(self._build_shortcuts_tab(), "Shortcuts")
         tabs.addTab(_page(tools_group), "Tools")
@@ -632,12 +669,33 @@ class PreferencesDialog(QDialog):
             mapping[key] = kind
         return mapping, None
 
-    def _browse_save_directory(self) -> None:
-        directory = QFileDialog.getExistingDirectory(
-            self, "Default save directory", self._save_directory.text(),
-        )
-        if directory:
-            self._save_directory.setText(directory)
+    def _directory_picker(self, title: str, value: str) -> tuple[QGroupBox, QLineEdit]:
+        group = QGroupBox(title)
+        row = QHBoxLayout(group)
+        edit = QLineEdit(value)
+        edit.setPlaceholderText("Use the usual file dialog location")
+        edit.setClearButtonEnabled(True)
+        row.addWidget(edit, 1)
+        browse = QPushButton("Browse…")
+
+        def choose() -> None:
+            directory = QFileDialog.getExistingDirectory(self, title, edit.text())
+            if directory:
+                edit.setText(directory)
+
+        browse.clicked.connect(choose)
+        row.addWidget(browse)
+        return group, edit
+
+    def _validated_directory(self, edit: QLineEdit, purpose: str) -> str | None:
+        directory = edit.text().strip()
+        if not directory:
+            return ""
+        folder = Path(expanduser(directory)).absolute()
+        if not folder.is_dir():
+            QMessageBox.warning(self, f"Invalid {purpose} directory", "Choose an existing directory.")
+            return None
+        return str(folder)
 
     def _browse_tool(self, name: str) -> None:
         """Pick an executable for tool *name* via a file dialog."""
@@ -670,14 +728,14 @@ class PreferencesDialog(QDialog):
         if error is not None:
             QMessageBox.warning(self, "Invalid shortcut", error)
             return
-        directory = self._save_directory.text().strip()
-        if directory:
-            folder = Path(expanduser(directory)).absolute()
-            if not folder.is_dir():
-                QMessageBox.warning(self, "Invalid save directory", "Choose an existing directory.")
-                return
-            directory = str(folder)
-        self._prefs.default_save_directory = directory
+        opened = self._validated_directory(self._open_directory, "open")
+        if opened is None:
+            return
+        destination = self._validated_directory(self._save_directory, "save")
+        if destination is None:
+            return
+        self._prefs.default_open_directory = opened
+        self._prefs.default_save_directory = destination
         self._prefs.component_shortcuts = shortcuts
         self._prefs.auto_export_tex = self._chk_tex.isChecked()
         self._prefs.auto_export_pdf = self._chk_pdf.isChecked()
@@ -685,6 +743,7 @@ class PreferencesDialog(QDialog):
         self._prefs.auto_export_svg = self._chk_svg.isChecked()
         self._prefs.auto_export_png = self._chk_png.isChecked()
         self._prefs.png_dpi = self._spin_dpi.value()
+        self._prefs.auto_number_passives = self._chk_auto_number_passives.isChecked()
         self._prefs.force_ziamath = self._chk_force_ziamath.isChecked()
         self._prefs.check_updates_on_startup = self._chk_check_updates.isChecked()
         for name, edit in self._tool_edits.items():

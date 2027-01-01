@@ -192,3 +192,15 @@ def test_muxdemux_body_size_is_fixed_across_pin_counts():
     h2 = bbox2[3] - bbox2[1]
     h8 = bbox8[3] - bbox8[1]
     assert abs(h2 - h8) < 0.3, (bbox2, bbox8)
+
+
+def test_path_contacts_and_transistor_pins_have_distinct_names():
+    for kind, entry in _COMPONENTS.items():
+        pins = _pin_names(kind)
+        assert len(set(pins)) == len(pins), kind
+        if "accessories" in entry:
+            primary = {"B", "C", "E"} if kind in ("npn", "pnp") or "igbt" in kind else (
+                {"G", "B1", "B2"} if kind.endswith("ujt") else {"G", "D", "S"})
+            assert primary <= set(pins), kind
+            for pin_set in entry["accessory_pin_sets"]:
+                assert primary <= {p["name"] for p in pin_set}, kind

@@ -27,6 +27,28 @@ from app.canvas import items  # noqa: E402
 from app.canvas.style import LINE_W, LINE_W_THICK  # noqa: E402
 
 
+@pytest.mark.parametrize("orientation", ["h", "v"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("mode", ["jump", "plain"])
+def test_crossed_wire_remains_aligned(orientation, reverse, mode):
+    from PySide6.QtCore import QPointF
+    from app.schematic.model import WireHop
+
+    hop = WireHop(point=(0, 0), wire_id="hopper", orientation=orientation,
+                  seg_index=0, mode=mode)
+    ends = [QPointF(0, -60), QPointF(0, 60)] if orientation == "h" else [QPointF(-60, 0), QPointF(60, 0)]
+    if reverse:
+        ends.reverse()
+    path = items._polyline_with_hops(ends, [], [hop])
+    points = [path.elementAt(i) for i in range(path.elementCount())]
+    assert len(points) == 4
+    assert points[2].isMoveTo()
+    assert all(abs(p.x if orientation == "h" else p.y) < 1e-9 for p in points)
+    direction = 1 if (ends[1].y() if orientation == "h" else ends[1].x()) > 0 else -1
+    coords = [p.y if orientation == "h" else p.x for p in points]
+    assert all(direction * a <= direction * b for a, b in zip(coords, coords[1:]))
+
+
 def test_common_widths_match_binary_weights():
     """The dominant 0.3985 / 0.797 pt strokes map exactly to LINE_W / LINE_W_THICK,
     so ordinary line art is unchanged by the proportional path."""
@@ -166,3 +188,24 @@ def test_body_text_unmirrors_and_stays_most_upright(rotation):
     assert m.determinant() > 0                             # no reflection left
     ang = abs((math.degrees(math.atan2(m.m12(), m.m11())) + 180) % 360 - 180)
     assert ang <= 90 + 1e-6                                # the more upright choice
+
+
+@pytest.mark.parametrize("orientation,crossed,vector", [
+    ("d", "u", (60, -60)), ("u", "d", (60, 60)),
+    ("h", "d", (60, 60)), ("d", "v", (0, 60)),
+])
+@pytest.mark.parametrize("reverse", [True, False])
+def test_diagonal_gap_follows_crossed_wire(orientation, crossed, vector, reverse):
+    from PySide6.QtCore import QPointF
+    from app.schematic.model import WireHop
+
+    hop = WireHop((0, 0), "hopper", orientation, 0, crossed_orientation=crossed)
+    direction = QPointF(*vector)
+    if reverse:
+        direction = -direction
+    path = items._polyline_with_hops([-direction, direction], [], [hop])
+    assert path.elementCount() == 4 and path.elementAt(2).isMoveTo()
+    points = [path.elementAt(i) for i in range(path.elementCount())]
+    distances = [p.x * direction.x() + p.y * direction.y() for p in points]
+    assert distances == sorted(distances)
+    assert all(abs(p.x * direction.y() - p.y * direction.x()) < 1e-8 for p in points)

@@ -1223,14 +1223,14 @@ def test_plain_component_default_z_order_omitted(tmp_path: Path) -> None:
 
 def test_format_version_roundtrips_and_old_versions_load(tmp_path: Path) -> None:
     """Current format is written and older versions remain readable."""
-    assert _FORMAT_VERSION == "0.15"
+    assert _FORMAT_VERSION == "0.18"
     p = tmp_path / "v.hv"
     save(_empty_schematic(), p)
     assert json.loads(p.read_text(encoding="utf-8"))["version"] == _FORMAT_VERSION
     assert load(p).version == _FORMAT_VERSION
 
     for old in ("0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "0.10",
-                "0.11", "0.12", "0.13", "0.14"):
+                "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17"):
         q = tmp_path / f"v{old}.hv"
         q.write_text(
             json.dumps({"version": old, "name": "old",
@@ -1331,3 +1331,25 @@ def test_legacy_european_resistors_keep_document_style_and_wires(tmp_path: Path)
     assert "to[vR" in source
     save(opened, path)
     assert load(path).symbol_style == original.symbol_style
+
+
+def test_legacy_fill_opacity_and_new_symbol_round_trip(tmp_path):
+    from app.components.model import RectComponent, SymbolComponent
+
+    path = tmp_path / "fills.hv"
+    parts = [
+        RectComponent(id="box", kind="rect", position=(0, 0), rotation=0,
+                      options="", fill_color="red", fill_opacity=0.25),
+        SymbolComponent(id="cap", kind="capacitor", position=(0, 3), rotation=0,
+                        options="", fill_color="blue", fill_opacity=0.3),
+    ]
+    save(Schematic(version=_FORMAT_VERSION, name="fills", components=parts), path)
+    assert load(path).components == parts
+    data = json.loads(path.read_text())
+    data["version"] = "0.15"
+    del data["components"][1]["fill_opacity"]
+    path.write_text(json.dumps(data))
+    legacy = load(path)
+    assert [c.fill_opacity for c in legacy.components] == [0.25, 1.0]
+    save(legacy, path)
+    assert load(path).components == legacy.components

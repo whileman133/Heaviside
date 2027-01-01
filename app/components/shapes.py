@@ -8,6 +8,7 @@ Drawing blocks support all three fields, and custom symbols inherit support.
 from __future__ import annotations
 
 from app.components import library
+from app.components.style import symbol_fill_color
 from app.components.model import ArcComponent, Component, DrawingComponent, StyledComponent
 from app.components.registry import REGISTRY
 
@@ -818,6 +819,7 @@ def style_capabilities(comp: Component, document_style: dict | None = None) -> t
         return supported, supported, supported
     definition = REGISTRY.get(comp.kind)
     kind = (definition.base_kind if definition else None) or comp.kind
+    kind = library.convention_kind(kind, document_style)
     entry = library.load_library().get(kind, {})
     fill_variants = entry.get("fill_variants")
     fill = kind in FILLABLE_KINDS
@@ -835,6 +837,13 @@ def style_capabilities(comp: Component, document_style: dict | None = None) -> t
 def symbol_style(comp: Component, document_style: dict | None = None) -> tuple[str, str, str]:
     """Effective line style, line colour and body fill for export and canvas."""
     dash, color, fill = style_capabilities(comp, document_style)
+    fc = getattr(comp, "fill_color", "") if fill else ""
+    if fc and not isinstance(comp, DrawingComponent):
+        fc = symbol_fill_color(fc, getattr(comp, "fill_opacity", StyledComponent.fill_opacity))
+    if fill and not fc and document_style:
+        from app.components.controls import class_name
+        fc = document_style.get(class_name(comp.kind) + "/fill", "")
+        if fc == "none":
+            fc = ""
     return (getattr(comp, "line_style", "") if dash else "",
-            getattr(comp, "line_color", "") if color else "",
-            getattr(comp, "fill_color", "") if fill else "")
+            getattr(comp, "line_color", "") if color else "", fc)

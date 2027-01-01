@@ -9,7 +9,7 @@ ComponentDef.component_class points to the appropriate subclass for each kind.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from math import hypot
+from math import cos, hypot, radians, sin
 
 
 LABEL_DIRECTIONS = {
@@ -228,6 +228,12 @@ class Component:
     On the Qt canvas this maps directly to ``QGraphicsItem.setZValue()``.
     Persisted (``schematic/io.py``) only when non-zero."""
 
+    # Optional measured geometry for a single configured symbol.
+    native: CustomComponentSpec | None = None
+
+    # Transient document context for geometry-dependent pin calculations.
+    document_style: dict[str, str] = field(default_factory=dict, init=False, repr=False, compare=False)
+
     label_anchor: str = "auto"
     """Label compass anchor or auto to face the symbol."""
 
@@ -294,6 +300,7 @@ class StyledComponent:
     one command edit the stroke/border width of every kind.
     """
 
+    fill_opacity: float = 0.5
     fill_color: str = ""
     """TikZ fill color string (e.g. ``"yellow!20"``).  Empty = no fill (transparent)."""
 
@@ -318,6 +325,11 @@ class ArcComponent(StyledComponent, DrawingComponent):
     radius: float = 0.5
     arrow_style: str = "Stealth"
 
+    def center_offset(self, start_angle: float) -> tuple[float, float]:
+        """Offset from the start point to the circle centre, in TikZ axes."""
+        angle = radians(start_angle)
+        return -self.radius * cos(angle), -self.radius * sin(angle)
+
 
 @dataclass
 class TextNodeComponent(FontedComponent, DrawingComponent):
@@ -338,7 +350,6 @@ class RectComponent(FontedComponent, StyledComponent, DrawingComponent):
     rect_text_color: str = ""
     rect_text_anchor: str = "center"
     rect_text_align: str = "center"
-    fill_opacity: float = 1.0
 
     wire_connections: bool = False
     """True ⇒ wires connect at any 0.25-GU grid point on the perimeter (block
@@ -476,8 +487,13 @@ class ComponentDef:
 
     base_kind: str | None = None
     """The built-in kind this custom component was derived from (its CircuiTikZ
-    ``tikz_keyword``, classification, and pin→anchor map are taken from the base).
+    ``tikz_keyword``, and classification are taken from the base).
     ``None`` for an ordinary built-in def."""
+
+    pin_anchors: dict[str, str] = field(default_factory=dict)
+    mode: str = ""
+    definition: str = ""
+    """Named anchors captured for this custom definition, keyed by logical pin name."""
 
     ctikzset: tuple[str, ...] = ()
     """Per-component ``\\ctikzset`` lines the symbol is drawn under (the user's
@@ -543,3 +559,7 @@ class CustomComponentSpec:
 
     ctikz_version: str | None = None
     """The CircuiTikZ version the geometry/anchors were measured against."""
+
+    mode: str = ""
+    definition: str = ""
+    text_anchor: tuple[float, float] | None = None

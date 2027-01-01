@@ -299,3 +299,51 @@ def test_default_save_directory_persists_via_export_preferences(prefs, tmp_path)
     reopened._save_directory.clear()
     reopened._on_accept()
     assert prefs.default_save_directory == ""
+
+
+def test_open_directory_browse_and_validation(prefs, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox, QPushButton
+
+    assert prefs.default_open_directory == ""
+    dlg = PreferencesDialog(prefs)
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(tmp_path))
+    dlg._open_directory.parentWidget().findChild(QPushButton).click()
+    dlg._on_accept()
+    assert Preferences(prefs._settings).default_open_directory == str(tmp_path)
+
+    reopened = PreferencesDialog(prefs)
+    assert reopened._open_directory.text() == str(tmp_path)
+    reopened._open_directory.setText(str(tmp_path / "missing"))
+    reopened._save_directory.setText(str(tmp_path))
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args))
+    reopened._on_accept()
+    assert warnings
+    assert prefs.default_open_directory == str(tmp_path)
+    assert prefs.default_save_directory == ""
+    reopened._open_directory.clear()
+    reopened._on_accept()
+    assert prefs.default_open_directory == ""
+    assert prefs.default_save_directory == str(tmp_path)
+
+
+def test_auto_number_passives_appearance_preference(prefs: Preferences):
+    assert prefs.auto_number_passives is True
+    dlg = PreferencesDialog(prefs)
+    assert dlg._chk_auto_number_passives.isChecked()
+    dlg._chk_auto_number_passives.setChecked(False)
+    dlg._on_accept()
+    assert prefs.auto_number_passives is False
+    assert not PreferencesDialog(prefs)._chk_auto_number_passives.isChecked()
+
+
+def test_recent_files_are_unique_limited_and_persistent(prefs, tmp_path):
+    for i in range(12):
+        prefs.remember_file(tmp_path / f"{i}.hv")
+    prefs.remember_file(tmp_path / "5.hv")
+    prefs.remember_file(tmp_path / "export.pdf")
+    prefs._settings.sync()
+    reopened = Preferences(QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat))
+    assert [path.name for path in reopened.recent_files] == [
+        "5.hv", "11.hv", "10.hv", "9.hv", "8.hv", "7.hv", "6.hv", "4.hv", "3.hv", "2.hv",
+    ]

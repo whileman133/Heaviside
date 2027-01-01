@@ -16,14 +16,17 @@ instead of the manual scrape. Anchor positions come from the installed CircuiTik
 
 Phase 1 customises an *existing* kind: the emitted output is still
 ``\\node[<base>, …]`` / ``to[<base>, …]`` with a scoped ``\\ctikzset``, so the
-base's classification, ``tikz_keyword`` and pin→anchor map carry over unchanged
+base's classification and ``tikz_keyword`` carry over unchanged
 (codegen delegates via ``ComponentDef.base_kind``). No preamble macros are needed.
 """
 
 from __future__ import annotations
 
+import re
+
 from app.canvas.style import SVG_PT_PER_GU
 from app.components import library, render
+from app.components.style import option_values
 from app.components.model import (
     Component, ComponentDef, CustomComponentSpec, PinDef, SymbolComponent,
 )
@@ -102,31 +105,10 @@ def _bbox_from_geometry(geo: dict, pins: list[dict]) -> tuple[float, float, floa
     return (round(min(xs), 4), round(min(ys), 4), round(max(xs), 4), round(max(ys), 4))
 
 
-def build_custom(name: str, display_name: str, category: str, base_kind: str,
-                 ctikzset: list[str] | None, extra_options: str) -> CustomComponentSpec:
-    """Render *base_kind* with the user's customisation and capture it as a spec.
-
-    Raises :class:`app.components.render.RenderError` if the configuration does not
-    compile (the caller surfaces the LaTeX log), or :class:`ValueError` if
-    *base_kind* is not a known built-in.
-    """
-    rec = library.load_library().get(base_kind)
-    if rec is None:
-        raise ValueError(f"Unknown base kind: {base_kind!r}")
-    ctikz = [s for s in (ctikzset or []) if s.strip()]
-    extra = (extra_options or "").strip()
-
-    # 1) Drawable geometry — rendered in the fixed bbox so the shared origin_svg
-    #    transform places it (parse_geometry returns SVG-point paths/glyphs).
-    body = _render_body(rec, extra)
-    svg, log = render.render_svg(body, border_pt=_BORDER_PT, ctikzset=ctikz)
-    geo = render.parse_geometry(svg)
-    version = render.circuitikz_version(log)
-
-    # 2) Re-measure the base's named anchors under the customisation; their
-    #    positions can move (e.g. a transformer's coils with a different core),
-    #    but the names — and hence codegen's anchor refs — do not. Axial path
-    #    terminals (anchor=null) keep the base offset (they connect by coordinate).
+def _base_pins(rec: dict, extra: str, ctikz: list[str]) -> list[dict]:
+    # Re-measure the base's named anchors under the customisation; their
+    # positions can move but the names stay fixed. Axial path terminals
+    # (anchor=null) keep their base offset and connect by coordinate.
     anchor_names = [p["anchor"] for p in rec["pins"] if (p.get("anchor") or "").strip()]
     keyword = rec["tikz"] + _opt_suffix(extra)
     measured = (render.measure_anchors(keyword, anchor_names, ctikzset=ctikz)
@@ -142,11 +124,149 @@ def build_custom(name: str, display_name: str, category: str, base_kind: str,
             off = [float(p["offset"][0]), float(p["offset"][1])]
         pins.append({"name": p["name"], "offset": off, "anchor": anchor})
 
+    return pins
+
+
+def build_custom(name: str, display_name: str, category: str, base_kind: str,
+                 ctikzset: list[str] | None, extra_options: str, *, instance: bool = False) -> CustomComponentSpec:
+    """Render *base_kind* with the user's customisation and capture it as a spec.
+
+    Raises :class:`app.components.render.RenderError` if the configuration does not
+    compile (the caller surfaces the LaTeX log), or :class:`ValueError` if
+    *base_kind* is not a known built-in.
+    """
+    rec = library.load_library().get(base_kind)
+    if rec is None:
+        raise ValueError(f"Unknown base kind: {base_kind!r}")
+    ctikz = [s for s in (ctikzset or []) if s.strip()]
+    extra = (extra_options or "").strip()
+
+    # Drawable geometry — rendered in the fixed bbox so the shared origin_svg
+    #    transform places it (parse_geometry returns SVG-point paths/glyphs).
+    body = _render_body(rec, extra)
+    if base_kind == "rotaryswitch":
+        match = re.search(r"rotary switch\s*(<-|->|<->)?\s*=\s*(\d+)\s+in\s+([\d.]+)\s+wiper\s+([\d.]+)", extra)
+        if match:
+            arrow, channels, angle, wiper = match.groups()
+            direction = {None: "none", "<-": "ccw", "->": "cw", "<->": "both"}[arrow]
+            ctikz.extend(f"multipoles/rotary/{key}={value}" for key, value in
+                         (("channels", channels), ("angle", angle), ("wiper", wiper), ("arrow", direction)))
+            extra = (extra[:match.start()] + extra[match.end():]).strip(" ,")
+            body = _render_body(rec, extra)
+    if base_kind == "bare7seg" and extra.startswith("seven segment "):
+        body = body.replace("bare7seg, seven segment ", "seven segment ")
+    text_anchor = None
+    if base_kind in ("dipchip", "qfpchip", "rotaryswitch"):
+        values = option_values(", ".join([*ctikz, extra]))
+        if base_kind == "rotaryswitch":
+            count = int(values.get("multipoles/rotary/channels", 5))
+            if not 2 <= count <= 128:
+                raise ValueError("Choose 2–128 rotary switch channels.")
+            anchors = ["in", *(f"out {i}" for i in range(1, count + 1))]
+        else:
+            count = int(values.get("num pins", values.get(f"multipoles/{base_kind}/num pins", 8)))
+            step = 2 if base_kind == "dipchip" else 4
+            if not step <= count <= 512 or count % step:
+                raise ValueError(f"Choose a multiple of {step} up to 512 pins.")
+            anchors = [f"pin {i}" for i in range(1, count + 1)]
+        svg, log = render.render_svg(body, border_pt=_BORDER_PT, ctikzset=ctikz, anchors=anchors)
+        measured = render._parse_anchors(log)
+        if len(measured) != len(anchors) or any(line.startswith("!") for line in log.splitlines()):
+            raise render.RenderError("Could not measure all pins", log)
+        pins = [{"name": key, "offset": list(offset), "anchor": key} for key, offset in measured.items()]
+    elif rec["tikz"] == "muxdemux":
+        svg, log, measured = render.render_mux_pins(body, border_pt=_BORDER_PT, ctikzset=ctikz)
+        # Stable side/index names match the keys in muxdemux label, even if
+        # the user changes the printed text or hides an earlier pin.
+        pins = [
+            {"name": anchor[0].upper() + anchor.split()[1], "offset": list(offset), "anchor": anchor}
+            for anchor, offset in measured.items()
+        ]
+    elif instance and rec.get("emission") == "node":
+        options = option_values(extra)
+        variants = {v["name"]: True for v in library.variant_specs(base_kind)
+                    if all(options.get(key) == value for key, value in option_values(v["token"]).items())}
+        accessory = library._accessory_record(base_kind, variants)
+        source_pins = accessory.get("pins", rec["pins"])
+        anchors = [pin["anchor"] for pin in source_pins if pin.get("anchor")]
+        if base_kind in ("bjtnpn", "bjtpnp"):
+            counts = option_values(extra)
+            anchors = ["B", "C", "E"]
+            for letter, key in (("C", "collectors"), ("E", "emitters")):
+                count = int(counts.get(key, 1))
+                if not 1 <= count <= 64:
+                    raise ValueError("Choose 1–64 " + key)
+                if count > 1:
+                    anchors.extend(letter + str(i) for i in range(1, count + 1))
+        if base_kind.endswith(" port") and "number inputs" in options:
+            count = int(options["number inputs"])
+            if not 2 <= count <= 128:
+                raise ValueError("Choose 2–128 inputs.")
+            anchors = ["out", *(f"in {i}" for i in range(1, count + 1))]
+            if base_kind.startswith("ieeestd ") or (library.convention_axis(base_kind) == "logic ports"
+                                                       and option_values(", ".join(ctikz)).get("logic ports") == "ieee"):
+                inner = int(options.get("inner inputs", count)) or count
+                if not 2 <= inner <= count:
+                    raise ValueError("Choose between 2 and the total number of inputs.")
+                anchors.extend(["bout", *(f"bin {i}" for i in range(1, count + 1))])
+        if base_kind in ("diodetube", "triode", "tetrode", "pentode", "pentode suppressor to cathode", "matube"):
+            flags = option_values(", ".join([*ctikz, extra]))
+            if base_kind == "matube":
+                count = int(flags.get("tubes/anodes", flags.get("anodes", 3)))
+                if not 1 <= count <= 128:
+                    raise ValueError("Choose 1–128 anodes.")
+                nixie = "tubes/nixieanode" in flags or "nixieanode" in flags
+                prefix = "nixie k" if nixie else "anode "
+                anchors = [prefix + str(i) for i in range(1, count + 1)]
+                anchors.extend(["nixie a" if nixie else "cathode", "control"])
+            if "tubes/nocathode" in flags or "nocathode" in flags:
+                anchors = [key for key in anchors if not key.startswith("cathode")]
+            if "tubes/filament" in flags or "filament" in flags:
+                anchors.extend(["filament 1", "filament 2"])
+            if "tubes/nogrid" in flags or "nogrid" in flags:
+                anchors = [key for key in anchors if not key.startswith(("control", "grid"))]
+        if base_kind == "bare7seg" and "dot none" in extra:
+            anchors = [a for a in anchors if not a.startswith("dot")]
+        if base_kind in ("vcc", "vee", "vdd", "vss") or rec.get("text_anchor"):
+            anchors.append("text")
+        if ("bulk" in options or base_kind.endswith("fetebulk")) and "bulk" not in anchors:
+            anchors.append("bulk")
+        svg, log = render.render_svg(body, border_pt=_BORDER_PT, ctikzset=ctikz, anchors=anchors)
+        measured = render._parse_anchors(log)
+        text_anchor = measured.pop("text", None)
+        names = {pin["anchor"]: pin["name"] for pin in source_pins if pin.get("anchor")}
+        pins = [dict(pin) for pin in source_pins if not pin.get("anchor")]
+        pins.extend({"name": names.get(key, key), "offset": list(offset), "anchor": key}
+                    for key, offset in measured.items())
+    elif instance and rec.get("emission") == "path" and len(rec["pins"]) > 2:
+        # Named bipoles expose their auxiliary pins on the shape, not on the endpoints.
+        body = body.replace("] (", ", name=X] (", 1)
+        names = {pin.get("anchor") or pin["name"]: pin["name"] for pin in rec["pins"][2:]}
+        anchors = list(names)
+        if base_kind in ("oosourcetrans", "oosourceatrans") and "oo upper winding" in option_values(extra):
+            anchors.append("centerupper")
+        svg, log = render.render_svg(body, border_pt=_BORDER_PT, ctikzset=ctikz, anchors=anchors)
+        measured = render._parse_anchors(log)
+        pins = [dict(pin) for pin in rec["pins"][:2]]
+        pins.extend({"name": names.get(key, key), "offset": list(offset), "anchor": key}
+                    for key, offset in measured.items())
+    else:
+        svg, log = render.render_svg(body, border_pt=_BORDER_PT, ctikzset=ctikz)
+        pins = _base_pins(rec, extra, ctikz)
+    if instance and any(line.startswith("!") for line in log.splitlines()):
+        raise render.RenderError("Could not render the component", log)
+    geo = render.parse_geometry(svg)
+    if instance and not (geo["paths"] or geo["glyphs"]):
+        raise render.RenderError("The symbol has no drawable geometry", log)
+    version = render.circuitikz_version(log)
+
     if rec.get("emission") == "path" and len(pins) >= 2:
         (x0, y0), (x1, y1) = pins[0]["offset"], pins[1]["offset"]
         default_span = (round(x1 - x0, 4), round(y1 - y0, 4))
     else:
         default_span = (0.0, 0.0)
+
+    from app.components.generate import compute_bbox
 
     return CustomComponentSpec(
         name=name,
@@ -156,11 +276,29 @@ def build_custom(name: str, display_name: str, category: str, base_kind: str,
         ctikzset=ctikz,
         extra_options=extra,
         pins=pins,
-        bbox=_bbox_from_geometry(geo, pins),
+        bbox=tuple(compute_bbox(geo, library.origin_svg(), pins)) if instance else _bbox_from_geometry(geo, pins),
         default_span=default_span,
         geometry=geo,
         ctikz_version=version,
+        text_anchor=text_anchor,
     )
+
+
+def update_display(comp, *, variants=None, params=None):
+    """Re-measure the selected display state using the instance's current palette."""
+    from dataclasses import replace
+    from app.components.model import seven_segment_display
+
+    spec = comp.native
+    modified = replace(comp, variants={**comp.variants, **(variants or {})},
+                       params={**comp.params, **(params or {})})
+    display = seven_segment_display(modified)
+    options = ""
+    if display:
+        mode, value, dot, box = display
+        options = f"seven segment {mode}={value} dot {dot} box {box}"
+    return build_custom(spec.name, spec.display_name, spec.category, comp.kind,
+                        spec.ctikzset, options, instance=True)
 
 
 def spec_to_component_def(spec: CustomComponentSpec) -> ComponentDef:
@@ -168,7 +306,7 @@ def spec_to_component_def(spec: CustomComponentSpec) -> ComponentDef:
 
     ``tikz_keyword`` and ``label_slots`` are inherited from the base kind so the
     options inspector and codegen behave as they do for the built-in; codegen
-    resolves classification and the pin→anchor map via ``base_kind``.
+    resolves classification via ``base_kind``.
     """
     base = library.load_library().get(spec.base_kind, {})
     pins = [PinDef(name=p["name"], offset=tuple(p["offset"])) for p in spec.pins]
@@ -178,6 +316,7 @@ def spec_to_component_def(spec: CustomComponentSpec) -> ComponentDef:
         category=spec.category,
         bbox=tuple(spec.bbox),  # type: ignore[arg-type]
         pins=pins,
+        pin_anchors={p["name"]: p["anchor"] for p in spec.pins if p.get("anchor")},
         label_slots=list(base.get("labels", [])),
         tikz_keyword=base.get("tikz", spec.base_kind),
         default_span=tuple(spec.default_span),  # type: ignore[arg-type]
@@ -187,4 +326,6 @@ def spec_to_component_def(spec: CustomComponentSpec) -> ComponentDef:
         ctikzset=tuple(spec.ctikzset),
         extra_options=spec.extra_options,
         geometry=spec.geometry,
+        mode=spec.mode, definition=spec.definition,
+        text_anchor=spec.text_anchor or (0, 0),
     )

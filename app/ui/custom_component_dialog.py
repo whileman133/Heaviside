@@ -19,6 +19,8 @@ clearly when a render fails.
 
 from __future__ import annotations
 
+import re
+
 from PySide6.QtCore import Qt, QThread, QPointF, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPixmap, QTransform
 from PySide6.QtWidgets import (
@@ -31,6 +33,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPlainTextEdit,
+    QScrollArea,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -38,11 +41,15 @@ from PySide6.QtWidgets import (
 
 from app.canvas import svgsym
 from app.canvas.style import GRID_PX
-from app.components import custom, library
+from app.components import custom, library, native
+from app.components.style import option_values
+from app.ui.math_edit import MathLineEdit
 from app.components.model import CustomComponentSpec
 from app.components.registry import REGISTRY
+from app.components.render import RenderError
 from app.preview import latex as _latex
 from app.ui import theme
+from app.ui.errorlog import ErrorLog
 
 _PREVIEW_DPI = 150
 
@@ -67,6 +74,8 @@ def _preview_circuitikz(base_kind: str, ctikzset: list[str], extra_options: str)
     rec = library.load_library().get(base_kind, {})
     tikz = rec.get("tikz", base_kind)
     opt = custom._opt_suffix(extra_options)
+    if base_kind == "bare7seg" and extra_options.startswith("seven segment "):
+        tikz, opt = extra_options, ""
     sets = "".join(rf"  \ctikzset{{{c}}}" + "\n" for c in ctikzset)
     if rec.get("emission") == "path":
         span = rec["pins"][1]["offset"]
@@ -86,16 +95,19 @@ class _BuildThread(QThread):
 
     def __init__(self, *, name: str, display_name: str, category: str,
                  base_kind: str, ctikzset: list[str], extra_options: str,
-                 dark: bool, parent: QWidget | None = None) -> None:
+                 dark: bool, instance: bool = False, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._kw = dict(name=name, display_name=display_name, category=category,
                         base_kind=base_kind, ctikzset=ctikzset,
-                        extra_options=extra_options)
+                        extra_options=extra_options, instance=instance)
         self._dark = dark
 
     def run(self) -> None:  # pragma: no cover - exercised via the GUI
         try:
             spec = custom.build_custom(**self._kw)
+        except RenderError as exc:
+            self.done.emit(None, None, f"{exc}\n\n{exc.log}" if exc.log else str(exc))
+            return
         except Exception as exc:
             self.done.emit(None, None, str(exc))
             return
@@ -107,6 +119,9 @@ class _BuildThread(QThread):
                 dark=self._dark)
             image = _latex.pdf_to_qimage(_latex.compile_tex(tex, timeout=30),
                                          dpi=_PREVIEW_DPI)
+        except _latex.CompileError as exc:
+            self.done.emit(spec, None, f"{exc}\n\n{exc.log}" if exc.log else str(exc))
+            return
         except Exception:
             image = None   # the canvas/anchor preview is still shown
         self.done.emit(spec, image, "")
@@ -246,9 +261,11 @@ class CustomComponentDialog(QDialog):
 
     def __init__(self, *, dark: bool = False, existing: set[str] | None = None,
                  editing: CustomComponentSpec | None = None,
+                 instance=None,
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._editing = editing
+        self._instance = instance
         self.setWindowTitle("Edit Custom Component" if editing else "New Custom Component")
         self.setModal(True)
         self.setMinimumWidth(580)
@@ -303,12 +320,15 @@ class CustomComponentDialog(QDialog):
         self._ctikzset.textChanged.connect(self._invalidate)
         form.addRow("\\ctikzset", self._ctikzset)
 
-        self._options = QLineEdit()
+        self._options = MathLineEdit()
         self._options.setPlaceholderText("Extra node/path options, e.g. core")
         self._options.textChanged.connect(self._invalidate)
         form.addRow("Extra options", self._options)
 
         layout.addLayout(form)
+        self._controls_btn = QPushButton("Symbol settings…")
+        self._controls_btn.clicked.connect(self._edit_settings)
+        layout.addWidget(self._controls_btn)
 
         # Two side-by-side previews: the canvas representation (geometry + anchor
         # points), and the literal LaTeX render of the component.
@@ -326,6 +346,10 @@ class CustomComponentDialog(QDialog):
         self._status.setWordWrap(True)
         self._status.setStyleSheet("QLabel { color: palette(mid); }")
         layout.addWidget(self._status)
+        self._error_log = ErrorLog()
+        self._error_log.setMaximumHeight(160)
+        self._error_log.hide()
+        layout.addWidget(self._error_log)
 
         self._render_btn = QPushButton("Render")
         self._render_btn.clicked.connect(self._render)
@@ -337,6 +361,14 @@ class CustomComponentDialog(QDialog):
 
         if editing is not None:
             self._prefill(editing)
+        if instance is not None:
+            self.setWindowTitle("Configure symbol")
+            for field in (self._name, self._category, self._base):
+                form.setRowVisible(field, False)
+            self._name.setText(REGISTRY[instance.kind].display_name)
+            self._base.setCurrentIndex(self._base.findData(instance.kind))
+            if editing is None:
+                self._prefill_instance(instance)
         self._invalidate()  # Render is an explicit step; OK stays disabled until it succeeds
 
     # -- preview widgets -------------------------------------------------
@@ -388,6 +420,150 @@ class CustomComponentDialog(QDialog):
 
     # -- inputs ----------------------------------------------------------
 
+    def _prefill_instance(self, comp) -> None:
+        from app.components.model import seven_segment_display
+        _, options = library.variant_tikz(comp.kind, library.effective_variants(comp))
+        if comp.kind in ("dipchip", "qfpchip"):
+            options.append(f"num pins={library.param_value(comp)}")
+        elif comp.kind in ("muxdemux", "bjtnpn", "bjtpnp"):
+            options.append(library.param_n_data(comp)["option"])
+        elif display := seven_segment_display(comp):
+            mode, value, dot, box = display
+            options.append(f"seven segment {mode}={value} dot {dot} box {box}")
+        if library.is_logic_gate(comp.kind) and library.param_spec(comp.kind):
+            options.append("number inputs=" + str(library.param_value(comp)))
+            if library.supports_inner_inputs(comp.kind):
+                options.append("inner inputs=" + str(library.inner_input_count(comp)))
+        from app.components import controls, resistors
+        from app.components.style import split_top_level
+
+        settings = [*controls.inherited_settings(comp), *library.node_ctikzset(comp.kind)]
+        options.extend(resistors.tikz_options(comp))
+        keys = native.captured_keys(comp.kind, comp.document_style)
+        for entry in split_top_level(comp.options):
+            key = entry.partition("=")[0].strip()
+            if key in keys:
+                options.append(entry.strip())
+        if library.is_diode(comp.kind) and "diodes/scale" not in comp.document_style:
+            scene = getattr(self.parent(), "_scene", None)
+            settings.append("diodes/scale=" + str(scene.schematic.diode_scale if scene else 0.6))
+        self._ctikzset.setPlainText("\n".join(settings))
+        self._options.setText(", ".join(dict.fromkeys(options)))
+
+    def _edit_settings(self) -> None:
+        """Edit supported keys in the same scoped settings and options as raw input."""
+        kind = self._base_kind()
+        style = self._instance.document_style if self._instance else {}
+        choices = native.controls(library.convention_kind(kind, style))
+        dialog = QDialog(self)
+        dialog.setWindowTitle(REGISTRY[kind].display_name)
+        dialog.resize(470, 520)
+        layout = QVBoxLayout(dialog)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        widget = QWidget()
+        form = QFormLayout(widget)
+        scroll.setWidget(widget)
+        layout.addWidget(scroll)
+        options = self._options.text()
+        settings = self._ctikzset_lines()
+        raw = option_values(", ".join(settings))
+        extra = option_values(options)
+        groups = native.accessory_choices(kind)
+        group_editors = {}
+        for label, choices_by_name in groups.items():
+            combo = QComboBox()
+            combo.addItems(list(choices_by_name))
+            for name, entry in choices_by_name.items():
+                if all(extra.get(key) == value for key, value in option_values(entry).items()):
+                    combo.setCurrentText(name)
+            form.addRow(label, combo)
+            group_editors[label] = combo, combo.currentText()
+
+        editors = {}
+        for key, values in choices.items():
+            name = key.removeprefix("@")
+            current = extra.get(name, "") if key.startswith("@") else raw.get(name, extra.get(name, ""))
+            if key.startswith("!"):
+                name = key[1:]
+                current = next((choice for choice in values if choice in raw), "")
+            if key == "#numbers/color":
+                found = re.search(r"\\color\{([^}]+)\}", raw.get("multipoles/font", ""))
+                current = found.group(1) if found else ""
+                name = "Pin number color"
+            elif key.startswith("#supply/"):
+                setting = "monopoles/" + kind + "/arrow"
+                tip, _, raw_options = raw.get(setting, "legacy").strip("{}").partition("[")
+                inner = key.split("/")[1]
+                current = tip if inner == "tip" else option_values(raw_options.removesuffix("]")).get(inner, "")
+                name = "Arrow " + inner
+            elif key.startswith("#zigzag/"):
+                winding, inner = key[1:].split("/", 1)
+                hook = raw.get("resistors/zigzag hook/.code", "")
+                current = next((choice for choice in values if "\\pgfset" + choice + inner in hook), "")
+            elif key.startswith("#"):
+                winding, inner = key[1:].split("/", 1)
+                outer = raw.get("transformer " + winding + "/.style", "").strip("{}")
+                current = option_values(outer).get(inner, "")
+            if name.startswith(("multipoles/muxdemux/", "multipoles/flipflop/")):
+                group = name.split("/")[1] + " def"
+                nested = extra.get(group, "").removeprefix("{").removesuffix("}")
+                current = option_values(nested).get(name.split("/", 2)[2], current)
+            if key == "@fdsoidot":
+                current = next((choice for choice in values if choice in extra), "")
+            if key.startswith("@") and name in values and name in extra:
+                current = name
+            if name in ("hide numbers", "no topmark", "add async SR", "dot on notQ", "oo upper winding"):
+                current = next((choice for choice in values if choice in extra), "")
+            if values:
+                field = QComboBox()
+                field.addItems(["Default", *values])
+                if current and current not in values and not (key == "#supply/tip" and current == "legacy"):
+                    field.addItem(current)
+                field.setCurrentIndex(max(0, field.findText(current)))
+                if key == "#supply/tip" and current == "legacy":
+                    current = ""
+            else:
+                field = QLineEdit(current)
+                field.setPlaceholderText("Default")
+            field.setToolTip(name)
+            if key.endswith("/dash"):
+                field.setPlaceholderText("Default, none, dashed, dotted or 3pt 2pt")
+            label = name.rsplit("/", 1)[-1]
+            if key == "@fdsoidot":
+                label = "FDSOI dot"
+            if key == "@fdsoi":
+                label = "FDSOI"
+            if key.startswith(("transistor circle/", "transistor bodydiode/", "opto arrows/",
+                               "switch arrows/", "blocks/filter grid/", "blocks/filter plot/")):
+                label = name.replace("/", " · ")
+            if key.startswith(("#L", "#zigzag/")):
+                label = winding + " " + label
+            if label == ".style":
+                label = name.split("/")[0]
+            if label == ".code":
+                label = "Custom waveform" if "oscope" in name else "Background drawing"
+                field.setPlaceholderText("PGF drawing commands")
+            form.addRow(label, field)
+            editors[key] = field, current
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        for label, (combo, current) in group_editors.items():
+            if combo.currentText() != current:
+                options = native.set_accessory(options, groups[label], combo.currentText())
+        for key, (field, current) in editors.items():
+            value = (field.currentText() if field.currentIndex() else "") if isinstance(field, QComboBox) else field.text().strip()
+            if value != current:
+                if key.startswith("#supply/") and not any(line.startswith("monopoles/" + kind + "/arrow=") for line in settings):
+                    settings.append("monopoles/" + kind + "/arrow=legacy")
+                settings, options = native.set_value(key, value, settings, options)
+        self._ctikzset.setPlainText("\n".join(settings))
+        self._options.setText(options)
+
     def _base_kind(self) -> str:
         """The selected base kind, or ``""`` while the search text is partial."""
         combo = self._base
@@ -401,6 +577,8 @@ class CustomComponentDialog(QDialog):
     def _target_kind(self) -> str:
         """The kind the captured component will use — the original kind in edit mode
         (so placed instances keep working), else derived from the display name."""
+        if self._instance is not None:
+            return self._instance.kind
         if self._editing is not None:
             return self._editing.name
         return custom.make_kind(self._name.text().strip())
@@ -409,9 +587,12 @@ class CustomComponentDialog(QDialog):
         """An input changed: the last render no longer matches, so require a new one
         before OK. (Does not auto-render — Render is an explicit step.)"""
         self._spec = None
+        self._error_log.hide()
+        self._status.clear()
         self._buttons.button(QDialogButtonBox.Ok).setEnabled(False)
         ready = bool(self._name.text().strip()) and bool(self._base_kind())
         self._render_btn.setEnabled(ready)
+        self._controls_btn.setEnabled(ready and bool(native.controls(self._base_kind())))
         if ready:
             self._preview.set_placeholder("Press Render to preview")
             self._tex.setText("Press Render to preview")
@@ -424,6 +605,7 @@ class CustomComponentDialog(QDialog):
         if not display or not base:
             return
         self._render_btn.setEnabled(False)
+        self._error_log.hide()
         self._status.setText("Rendering…")
         self._build_seq += 1
         seq = self._build_seq
@@ -431,7 +613,8 @@ class CustomComponentDialog(QDialog):
             name=self._target_kind(), display_name=display,
             category=self._category.text().strip() or custom.CUSTOM_CATEGORY,
             base_kind=base, ctikzset=self._ctikzset_lines(),
-            extra_options=self._options.text(), dark=self._dark, parent=self)
+            extra_options=self._options.text(), dark=self._dark,
+            instance=self._instance is not None, parent=self)
         thread.done.connect(
             lambda spec, image, err, s=seq: self._on_render_done(spec, image, err, s))
         self._build_thread = thread
@@ -442,12 +625,15 @@ class CustomComponentDialog(QDialog):
         if seq != self._build_seq:
             return  # superseded by a newer render
         self._render_btn.setEnabled(True)
+        self._error_log.setVisible(bool(error))
+        if error:
+            self._error_log.set_log(error)
         if spec is None:
             self._spec = None
             self._buttons.button(QDialogButtonBox.Ok).setEnabled(False)
             self._preview.set_placeholder("Render failed")
             self._tex.setText("Render failed")
-            self._status.setText(error or "Could not render the component.")
+            self._status.setText("Could not render the component.")
             return
         self._spec = spec
         self._preview.set_spec(spec)

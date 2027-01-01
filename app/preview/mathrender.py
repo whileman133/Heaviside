@@ -500,6 +500,22 @@ def _text_mode_for_ziamath(fragment: str) -> str:
     return "".join(out)
 
 
+@lru_cache(maxsize=1)
+def _load_ziamath():
+    """Load the font data on first use, before submitting fallback jobs.
+
+    The import allocates thousands of objects and can trigger cyclic garbage
+    collection. Keep that work on the UI thread so stale scenes and their Qt
+    children are collected on their owning thread.
+    """
+    try:
+        import ziamath
+    except Exception as exc:  # Missing module or bundled font data.
+        _warn_ziamath_unavailable_once(exc)
+        return None
+    return ziamath
+
+
 def _ziamath_svg(fragment: str) -> str | None:
     """Generate the ziamath SVG for *fragment* — **Qt-free**, so it is safe on a
     worker thread — or ``None`` if ziamath is missing or the fragment fails to
@@ -513,16 +529,8 @@ def _ziamath_svg(fragment: str) -> str | None:
     UI thread (:func:`_path_from_svg`).
     """
     with _ziamath_lock:
-        try:
-            import ziamath
-        except Exception as exc:  # noqa: BLE001 - missing module OR missing bundled data
-            # ziamath/ziafont load their fonts (STIX Two Math, DejaVu Sans), and the
-            # latex2mathml it pulls in reads `unimathsymbols.txt`, all AT IMPORT TIME.
-            # A bundling slip raises FileNotFoundError here, not ImportError — which is
-            # why a frozen build with the data files missing renders every label blank.
-            # Returning None means "no math path"; the caller paints nothing. Warn once
-            # so that silent, undiagnosable failure leaves a trail in the logs.
-            _warn_ziamath_unavailable_once(exc)
+        ziamath = _load_ziamath()
+        if ziamath is None:
             return None
         # Text outside $…$ reads as LaTeX text mode does (braces and spacing
         # commands are invisible); a fragment with nothing visible left renders
@@ -831,6 +839,48 @@ def _pool() -> QThreadPool:
     return pool
 
 
+def render_lines_async(lines, alignment, on_done, *, size=10, width=None):
+    """Lay out individual ziamath fragments when LaTeX tabular/parbox is unavailable."""
+    words = [re.findall(r"\$[^$]*\$|[^\s$]+", line) if width else [line] for line in lines]
+    fragments = {word for row in words for word in row if word}
+    paths = {}
+    scale = size / 10
+    gap = size * 0.32
+
+    def done(path, word):
+        paths[word] = path
+        if len(paths) != len(fragments):
+            return
+        rows = []
+        for row in words:
+            line = QPainterPath()
+            x = 0
+            for token in row:
+                part = paths.get(token)
+                if part is None:
+                    continue
+                advance = part.boundingRect().width() * scale
+                if width and x and x + advance > width:
+                    rows.append(line)
+                    line = QPainterPath()
+                    x = 0
+                line.addPath(QTransform().translate(x, 0).scale(scale, scale).map(part))
+                x += advance + gap
+            rows.append(line)
+        result = QPainterPath()
+        widest = max((row.boundingRect().width() for row in rows), default=0)
+        factor = {"left": 0, "center": .5, "right": 1}[alignment]
+        for index, row in enumerate(rows):
+            x = (widest - row.boundingRect().width()) * factor
+            result.addPath(row.translated(x, index * size * 1.2))
+        on_done(result)
+
+    if not fragments:
+        on_done(None)
+    for word in fragments:
+        render_async(word, lambda path, token=word: done(path, token))
+
+
 def render_async(fragment: str, on_done) -> None:  # noqa: ANN001
     """Render *fragment* on a worker thread; call ``on_done(QPainterPath|None)``
     on the calling (UI) thread when ready.
@@ -844,6 +894,8 @@ def render_async(fragment: str, on_done) -> None:  # noqa: ANN001
         on_done(None)
         return
     engine = _active_engine()
+    if engine == "ziamath":
+        _load_ziamath()
     token = _dispatcher().register(on_done, fragment, engine)
     _pool().start(_RenderTask(fragment, engine, token))
 
@@ -862,7 +914,7 @@ _SLOT_MODS = "^_<>"
 _LABEL_FAMILIES = frozenset("lviatf")
 # Families placed on a *side* of the body (as opposed to ``t``, the in-body
 # bipole-box text). Used by slot_fragments() for per-side placement.
-_SIDE_FAMILIES = frozenset("lvia")
+_SIDE_FAMILIES = frozenset("lviaf")
 
 
 def _slot_family(key: str) -> str:
@@ -918,7 +970,7 @@ def slot_fragments(options: str) -> list[tuple[str, str]]:
     for seg in _split_top_level(options):
         key, eq, val = seg.partition("=")
         k = key.strip()
-        if eq and _slot_family(k) in _SIDE_FAMILIES and val.strip():
+        if eq and k.rstrip(_SLOT_MODS) in (*_SIDE_FAMILIES, "l2", "a2") and val.strip():
             out.append((k, val.strip()))
     return out
 
@@ -935,7 +987,7 @@ def slot_side(key: str) -> str:
         return "above"
     if "_" in key:
         return "below"
-    return "below" if _slot_family(key) == "v" else "above"
+    return "below" if _slot_family(key) in ("v", "a") else "above"
 
 
 def label_display_latex(options: str) -> str:
