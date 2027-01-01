@@ -1419,3 +1419,95 @@ def test_default_save_directory_routes_dialogs_but_not_automatic_export(tmp_path
     assert not (folder / "chosen.tex").exists()
     assert win._current_path == tmp_path / "chosen.hv"
     win.close()
+
+
+# ---------------------------------------------------------------------------
+# Image exports without LaTeX (§8.6)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture()
+def no_latex_win(tmp_path, monkeypatch):
+    """A window with one labelled resistor, on a machine without pdflatex."""
+    from app.preview import mathrender
+
+    win = _win(tmp_path)
+    monkeypatch.setattr(mw, "check_dependencies", lambda: ["pdflatex"])
+    mathrender.set_force_ziamath(True)
+
+    def _no_compile(*_a, **_k):
+        raise AssertionError("must not compile without LaTeX")
+
+    monkeypatch.setattr(mw, "compile_tex", _no_compile)
+    comp = win._scene.place_component("resistor", (3.0, 3.0))
+    win._scene.edit_component_options(comp.id, "l=$R_1$")
+    yield win
+    mathrender.set_force_ziamath(False)
+
+
+@pytest.mark.parametrize(("fmt", "magic"), [
+    ("png", b"\x89PNG"), ("svg", b"<?xml"), ("pdf", b"%PDF")])
+def test_export_without_latex_draws_from_the_canvas(no_latex_win, tmp_path, monkeypatch,
+                                                    fmt, magic):
+    warnings = []
+    monkeypatch.setattr(mw.QMessageBox, "warning", lambda *a, **k: warnings.append(a[2]))
+    monkeypatch.setattr(mw.QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: (str(tmp_path / "fig"), "")))
+    getattr(no_latex_win, f"_on_export_{fmt}")()
+    assert (tmp_path / f"fig.{fmt}").read_bytes().startswith(magic)
+    assert "without LaTeX" in no_latex_win._status_compile.text()
+    assert warnings == []
+
+
+def test_copy_as_image_without_latex_warns_about_labels(no_latex_win, monkeypatch):
+    """Copy as Image lives in the Edit menu and uses the PNG resolution."""
+    win = no_latex_win
+    assert any(win._act_copy_png in top.menu().actions()
+               for top in win.menuBar().actions() if top.text() == "&Edit")
+
+    comp = win._scene.schematic.components[0]
+    win._scene.edit_component_options(comp.id, r"l=\SI{10}{\ohm}")
+    warnings = []
+    monkeypatch.setattr(mw.QMessageBox, "warning", lambda *a, **k: warnings.append(a[2]))
+    fake = _FakeClipboard()
+    monkeypatch.setattr(mw.QGuiApplication, "clipboard", staticmethod(lambda: fake))
+    win._prefs.png_dpi = 200
+    win._act_copy_png.trigger()
+    assert round(fake.image.dotsPerMeterX() * 0.0254) == 200
+    assert len(warnings) == 1 and r"\SI{10}{\ohm}" in warnings[0]
+
+
+def test_export_of_an_empty_schematic_without_latex_reports_it(no_latex_win, monkeypatch):
+    win = no_latex_win
+    win._scene.schematic.components.clear()
+    errors = []
+    monkeypatch.setattr(mw.QMessageBox, "critical", lambda *a, **k: errors.append(a[2]))
+    win._on_export_png()
+    assert len(errors) == 1 and "empty" in errors[0]
+
+
+def test_auto_export_without_latex_draws_the_images(no_latex_win, tmp_path, monkeypatch):
+    """Saving writes the TeX, PDF, SVG and PNG siblings with no compile. Only EPS,
+    when enabled, is reported as needing LaTeX."""
+    from app.preview.latex import CompileError
+
+    win = no_latex_win
+    for fmt in ("tex", "pdf", "svg", "png"):
+        setattr(win._prefs, f"auto_export_{fmt}", True)
+    win._prefs.auto_export_eps = False
+    out = tmp_path / "demo.hv"
+    win._auto_export(out)
+    _wait_auto_export(win)
+    for suffix in (".tex", ".pdf", ".svg", ".png"):
+        assert out.with_suffix(suffix).stat().st_size > 0
+    message = win._status_compile.text()
+    assert "drawn without LaTeX" in message and "failed" not in message
+
+    def _missing(*_a, **_k):
+        raise CompileError("pdflatex not found")
+
+    monkeypatch.setattr(mw, "compile_tex", _missing)
+    win._prefs.auto_export_eps = True
+    win._auto_export(out)
+    _wait_auto_export(win)
+    message = win._status_compile.text()
+    assert "demo.png" in message and "pdflatex not found" in message

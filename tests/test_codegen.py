@@ -260,6 +260,26 @@ def test_comma_free_label_value_left_unwrapped() -> None:
     assert "to[R, l=$R_1$]" in src
 
 
+def test_stacked_side_labels_are_vertically_centred() -> None:
+    r"""A label with a ``\\`` line break beside a vertical path component is wrapped
+    in ``\vcenter`` (issue #65); everything else is emitted unchanged."""
+    stack = r"\shortstack{$C_1$\\10\,nF}"
+    centred = rf"{{$\vcenter{{\hbox{{{stack}}}}}$}}"
+
+    for rotation in (90, 270):
+        for mirror in (False, True):
+            src = generate(_schematic(_comp("capacitor", rotation=rotation, mirror=mirror,
+                                            options=rf"l_={{{stack}}}, a={stack}")))
+            assert f"l_={centred}" in src
+            assert f"a={centred}" in src
+
+    # Horizontal components, voltage/current labels and one-line labels are untouched.
+    assert "vcenter" not in generate(_schematic(_comp("capacitor", options=f"l={{{stack}}}")))
+    for options in (rf"v={{{stack}}}", rf"i={{{stack}}}", "l=$C_1$"):
+        src = generate(_schematic(_comp("capacitor", rotation=90, options=options)))
+        assert options in src and "vcenter" not in src
+
+
 def test_protect_label_values_unit() -> None:
     """protect_label_values wraps values bearing a comma or an inner `=`,
     idempotently, leaving plain values and flags alone."""
@@ -2995,3 +3015,22 @@ def test_resistor_options_ignored_on_other_kinds() -> None:
     cap.params = {"resistor_width": 1500, "resistor_zigs": 5}
     src = generate(_schematic(cap))
     assert "resistors/" not in src
+
+
+def test_text_bounds_definition_only_with_inline_node_text() -> None:
+    """The bounding-box definition appears once, and only when a symbol prints its
+    own text: not for an empty slot, a separate (rotated) label, or a path part."""
+    from app.codegen.circuitikz import TEXT_BOUNDS_DEF
+
+    def source(*comps: Component) -> str:
+        return generate(_schematic(*comps), y_flip=True)
+
+    def with_text(kind: str, rotation: int = 0) -> Component:
+        comp = _comp(kind, rotation=rotation)
+        comp.node_text = "U1A"
+        return comp
+
+    assert source(with_text("npn"), with_text("adder")).count(TEXT_BOUNDS_DEF) == 1
+    for comp in (_comp("npn"), with_text("npn", 90), with_text("R")):
+        assert "pgfqboxsynced" not in source(comp), comp.kind
+    assert "#" not in TEXT_BOUNDS_DEF   # a parameter breaks source pasted in beamer

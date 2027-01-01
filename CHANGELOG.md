@@ -5,6 +5,34 @@ All notable changes to Heaviside are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Image export without LaTeX.** When LaTeX is not installed, PNG, SVG, and PDF
+  exports (manual and on save) and Copy as Image are drawn from the canvas, without
+  the grid and pin dots. Heaviside warns about labels that only LaTeX can typeset.
+
+### Changed
+
+- **Copy Figure as PNG** is now **Copy as Image** and has moved from the File menu to
+  the Edit menu. The shortcut is still `Ctrl+Shift+C`.
+
+### Fixed
+
+- **Annotation side.** A plain `a=` label is now drawn on the same side of the
+  component on the canvas as in the LaTeX output (opposite the `l=` label).
+- **Two-line labels beside vertical components.** Labels such as
+  `l={\shortstack{$C_1$\\10\,nF}}` are now vertically centered in the preview and
+  exported files, as on the canvas.
+  ([#65](https://github.com/whileman133/Heaviside/issues/65))
+- **Text inside op amps and other symbols.** The canvas now places text in
+  amplifiers, logic gates, flip-flops, blocks, transformers, and supply rails where
+  the LaTeX output does. ([#66](https://github.com/whileman133/Heaviside/issues/66))
+- **Cropped text at the edge of a figure.** Text inside transistors, transformers,
+  adders, and other symbols is no longer cut off in the preview and exported files
+  when it extends past the symbol.
+
 ## [0.10.0] - 2026-12-05
 
 ### Added

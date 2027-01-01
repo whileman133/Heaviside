@@ -232,6 +232,27 @@ def color_label(text: str, color: str) -> str:
     return rf"\textcolor{color_group}{{{text}}}"
 
 
+def center_stacked_labels(options: str) -> str:
+    r"""Vertically centre stacked ``l``/``a`` labels of a **vertical** path component.
+
+    CircuiTikZ places these labels by their ``mid west``/``mid east`` anchor, which
+    follows the text baseline. A ``\shortstack``'s baseline is its bottom line, so
+    the whole stack rides up (issue #65). ``$\vcenter{\hbox{…}}$`` moves the baseline
+    so the stack is centred like a one-line label. Values without a ``\\`` line
+    break are left untouched."""
+    result = []
+    for option in split_top_level(options):
+        key, eq, value = option.partition("=")
+        key, value = key.strip(), value.strip()
+        if eq and key.rstrip("^_") in {"l", "a", "label", "annotation"} and r"\\" in value:
+            if _is_single_brace_group(value):
+                value = value[1:-1]
+            option = rf"{key}={{$\vcenter{{\hbox{{{value}}}}}$}}"
+        if option.strip():
+            result.append(option.strip())
+    return ", ".join(result)
+
+
 def color_path_labels(options: str, color: str) -> str:
     if not color:
         return options

@@ -1219,17 +1219,55 @@ def test_node_text_label_has_transparent_background(scene: SchematicScene):
 
 def test_node_text_anchor_uses_measured_offset(scene: SchematicScene):
     """The on-canvas node-text anchor is the item origin + the measured per-kind
-    text_anchor offset (where the label is west-anchored), so it lands where the
+    inline text offset (where a transistor's label is west-anchored), so it lands where the
     compiled figure puts it — e.g. a transistor's just east of the origin."""
     from app.canvas.style import GRID_PX
 
     comp = scene.place_component("npn", (3.0, 3.0))
     item = scene._comp_items[comp.id]
-    ax, ay = item._defn.text_anchor
+    ax, ay = item._defn.inline_text[:2]
     anchor = item._node_text_anchor_rel()                 # screen-rel to origin
     assert abs(anchor.x() - ax * GRID_PX) < 1e-6
     assert abs(anchor.y() - ay * GRID_PX) < 1e-6
     assert ax > 0.0                                        # transistor: east of origin
+
+
+def test_op_amp_text_and_its_editor_shift_left_by_the_text_width(scene: SchematicScene, monkeypatch):
+    """Issue #66: 0.6 of an op amp's text width sits left of its text anchor, for the
+    label and for the in-place editor. A custom op amp behaves like its base."""
+    import dataclasses
+
+    from PySide6.QtGui import QPainterPath
+
+    from app.preview import mathrender
+
+    glyphs = QPainterPath()
+    glyphs.addRect(0.0, -8.0, 30.0, 8.0)
+    monkeypatch.setattr(mathrender, "render_async", lambda _text, done: done(glyphs))
+
+    comp = scene.place_component("op amp", (3.0, 3.0))
+    scene.edit_component_node_text(comp.id, "U1A")
+    item = scene._comp_items[comp.id]
+    rect = item._node_text_item.mapRectToParent(item._node_text_item._scaled_rect())
+    assert rect.left() == pytest.approx(-0.6 * rect.width())
+    assert rect.center().y() == pytest.approx(0.0)
+
+    item.begin_node_text_edit()
+    editor = item._node_text_editor
+    size = editor.boundingRect()
+    assert editor.pos().x() == pytest.approx(-0.6 * size.width())
+    assert editor.pos().y() == pytest.approx(-0.5 * size.height())
+
+    from app.components.custom import CustomComponentSpec, spec_to_component_def
+
+    fields = {f.name for f in dataclasses.fields(CustomComponentSpec)}
+    values = dict(name="custom:amp", display_name="Amp", category="Custom",
+                  base_kind="op amp", ctikzset=[], extra_options="", pins=[],
+                  bbox=(0.0, 0.0, 1.0, 1.0), default_span=(0.0, 0.0), geometry={},
+                  ctikz_version=None)
+    custom = spec_to_component_def(CustomComponentSpec(
+        **{k: v for k, v in values.items() if k in fields}))
+    assert custom.inline_text == item._defn.inline_text
 
 
 @pytest.mark.parametrize(("mirror", "side"), [(False, 1), (True, -1)])

@@ -100,6 +100,7 @@ from app.components.registry import REGISTRY
 from app.components.shapes import symbol_style
 from app.components.style import (
     balance_braces,
+    center_stacked_labels,
     color_label,
     color_path_labels,
     compose_style_options,
@@ -279,6 +280,20 @@ TEXT_UNFLIP_DEF = (
     "\n"
     r"  \providecommand\hvFlipY[1]{\raisebox{\dimexpr\depth-\height\relax}{\ctikzflipy{#1}}}"
 )
+
+#: Makes the picture's bounding box include inline node text. PGF draws a node's text
+#: box with ``\pgfqboxsynced`` and leaves the bounding box to the shape's outline, so
+#: CircuiTikZ text that reaches past its symbol was cropped. This adds the box's
+#: corners first (``discard``: nothing is drawn). It is local to the picture and
+#: avoids ``#1``, which would break source pasted into a beamer frame. ``\pgftext``
+#: shares ``\pgfqboxsynced``, so the test on PGF's node-part loop variable limits this
+#: to node text. ``\ifdefined`` prevents endless recursion if figures are nested.
+TEXT_BOUNDS_DEF = r"""  % Keep text inside symbols within the figure's bounding box.
+  \ifdefined\hvQBox\else\let\hvQBox\pgfqboxsynced\fi
+  \def\pgfqboxsynced{\ifcsname pgf@shape@com\endcsname
+    \pgfpathrectangle{\pgfpoint{0pt}{-\dp\pgfnodeparttextbox}}%
+      {\pgfpoint{\wd\pgfnodeparttextbox}{\ht\pgfnodeparttextbox+\dp\pgfnodeparttextbox}}%
+    \pgfusepath{discard}\fi\hvQBox}"""
 
 
 def generate(
@@ -643,6 +658,8 @@ def generate(
     # mirrored part uses them (scoped to this circuitikz environment).
     if any("hv unflip" in ln for ln in lines):
         lines.insert(1, TEXT_UNFLIP_DEF)
+    if any(_has_inline_text(c) for c in schematic.components):
+        lines.insert(1, TEXT_BOUNDS_DEF)
     return "\n".join(lines)
 
 
@@ -787,6 +804,9 @@ def _two_terminal_line(
     coord1 = _ref(x1, y1)
 
     label_str = color_path_labels(_label_args(comp), comp.label_color)
+    # CircuiTikZ uses baseline-following side anchors within ~5° of vertical.
+    if abs(dx) < abs(dy) * math.tan(math.radians(5)):
+        label_str = center_stacked_labels(label_str)
     appearance = _symbol_style_opts(comp, document_style)
     terminals = ""
     if appearance:
@@ -1107,6 +1127,12 @@ def _node_orientation(comp: Component) -> tuple[bool, bool, int]:
 
 def _separate_node_label(comp: Component) -> bool:
     return _library.separate_node_label(comp)
+
+
+def _has_inline_text(comp: Component) -> bool:
+    """Whether *comp*'s text goes in the symbol's own ``{…}`` (see TEXT_BOUNDS_DEF)."""
+    return (is_node_style(_eff_kind(comp)) and bool(_node_text_arg(comp))
+            and not _separate_node_label(comp))
 
 
 def _node_label(comp: Component, node_id: str, text: str) -> str:

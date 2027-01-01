@@ -20,6 +20,7 @@ produce both the symbol geometry and the component data file.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import subprocess
@@ -193,6 +194,81 @@ def measure_anchors(tikz_keyword: str, anchors: list[str], *, border_pt: int = 1
     out: dict[str, tuple[float, float]] = {}
     for name, xs, ys in _ANCHOR_RE.findall(log):
         out[name] = (round(float(xs) / TEXPT_PER_GU, 4), round(-float(ys) / TEXPT_PER_GU, 4))
+    return out
+
+
+#: Text boxes typeset by :func:`measure_inline_text`, as (node position, (width,
+#: height, depth) in pt): an empty one for the base point, one per dimension, and an
+#: empty one elsewhere to catch shapes whose text placement depends on the position.
+_TEXT_PROBES = (("(0,0)", (0, 0, 0)), ("(0,0)", (20, 0, 0)), ("(0,0)", (0, 10, 0)),
+                ("(0,0)", (0, 0, 10)), ("(2,1)", (0, 0, 0)))
+
+_TEXT_POS_RE = re.compile(
+    r"HVTEXT (\d+)-(\d) = " + ", ".join([r"(-?[\d.]+)pt"] * 4))
+
+
+def measure_inline_text(
+    nodes: dict[str, tuple[str, list[str]]],
+) -> dict[str, tuple[float, float, float, float, float]]:
+    r"""Measure where each node's inline ``{…}`` text is typeset.
+
+    *nodes* maps a kind to ``(node options, ctikzset settings)``. Returns, per kind,
+    ``(x, y, width, height, depth)``: the baseline-left point of empty text (GU,
+    y-down, from the node position), then how far it moves right per unit of text
+    width, and **up** per unit of text height and depth.
+
+    The text's page position is recorded from a real compile. Dumping the ``text``
+    anchor afterwards (:func:`measure_anchors`) misses the size terms, and is wrong
+    for shapes that don't define that anchor themselves (flip-flops) or that compute
+    it from settings local to the node (``ALU``). Position marks need two
+    ``pdflatex`` runs; all nodes share one document.
+
+    A shape is left out if its text has no fixed place: ``oscillator`` and
+    ``gridnode`` compute the anchor from a leftover TeX register, so their text
+    moves with the node's position in the drawing."""
+    kinds = list(nodes)
+    body: list[str] = []
+    for i, kind in enumerate(kinds):
+        options, settings = nodes[kind]
+        for j, (at, (w, h, d)) in enumerate(_TEXT_PROBES):
+            tag = f"{i}-{j}"
+            body.append(
+                r"\noindent\begin{circuitikz}"
+                + "".join(rf"\ctikzset{{{s}}}" for s in settings)
+                + rf"\path {at} node[inner sep=0pt]{{\pgfsys@markposition{{hvo{tag}}}}};"
+                + rf"\path {at} node[{options}]{{\pgfsys@markposition{{hvt{tag}}}"
+                + rf"\vrule width {w}pt height {h}pt depth {d}pt}};"
+                + rf"\end{{circuitikz}}\hvreport{{{tag}}}\par")
+    doc = "\n".join([
+        r"\documentclass{article}\usepackage[american]{circuitikz}\makeatletter",
+        r"\def\hvreport#1{\pgfsys@getposition{hvo#1}\hvo\pgfsys@getposition{hvt#1}\hvt",
+        r"\ifx\hvo\relax\else\ifx\hvt\relax\else",
+        r"\hvo\edef\hvo{\the\pgf@x, \the\pgf@y}\hvt",
+        r"\typeout{HVTEXT #1 = \hvo, \the\pgf@x, \the\pgf@y}\fi\fi}",
+        r"\begin{document}", *body, r"\end{document}"])
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        (work / "text.tex").write_text(doc, encoding="utf-8")
+        for _ in range(2):
+            r = subprocess.run(
+                ["pdflatex", "-no-shell-escape", "-interaction=nonstopmode", "text.tex"],
+                capture_output=True, text=True, errors="replace", cwd=work, timeout=300,
+                **_tools.run_kwargs(),
+            )
+    pos: dict[tuple[int, int], tuple[float, float]] = {}
+    for i, j, ox, oy, tx, ty in _TEXT_POS_RE.findall(r.stdout):
+        pos[int(i), int(j)] = (float(tx) - float(ox), float(ty) - float(oy))
+    out: dict[str, tuple[float, float, float, float, float]] = {}
+    for i, kind in enumerate(kinds):
+        if any((i, j) not in pos for j in range(len(_TEXT_PROBES))):
+            continue
+        (x, y), (xw, _), (_, yh), (_, yd) = (pos[i, j] for j in range(4))
+        if math.dist(pos[i, 0], pos[i, 4]) > 0.1:
+            continue
+        # ``+ 0.0`` normalises -0.0; the ratios are exact to the pt rounding.
+        out[kind] = (round(x / TEXPT_PER_GU, 3) + 0.0, round(-y / TEXPT_PER_GU, 3) + 0.0,
+                     round((xw - x) / 20, 2) + 0.0, round((yh - y) / 10, 2) + 0.0,
+                     round((yd - y) / 10, 2) + 0.0)
     return out
 
 

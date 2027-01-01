@@ -124,10 +124,12 @@ def test_split_preserves_escaped_comma() -> None:
 
 
 def test_slot_side_mapping() -> None:
-    """^ forces above, _ forces below; l/i default above, v defaults below."""
+    """^ forces above, _ forces below; l/i default above, v/a default below."""
     assert slot_side("l") == "above"
     assert slot_side("i") == "above"
     assert slot_side("v") == "below"
+    assert slot_side("a") == "below"
+    assert slot_side("a^") == "above"
     assert slot_side("l_") == "below"
     assert slot_side("v^") == "above"
     assert slot_side("i_") == "below"

@@ -24,10 +24,11 @@ Built for researchers, educators, and engineers who write in LaTeX, Overleaf, or
 
 Checksums and release notes are on the [Releases page](https://github.com/whileman133/Heaviside/releases).
 
-**Requirements.** The editor works on its own, but the live preview and PDF/PNG
-export need `pdflatex` with the `circuitikz` package (TeX Live or MiKTeX). EPS/SVG
-export also needs [Poppler](https://poppler.freedesktop.org/) or
-[Inkscape](https://inkscape.org/).
+**Requirements.** The editor works on its own, including PDF, SVG, and PNG export and
+**Edit ▸ Copy as Image**. With `pdflatex` and the `circuitikz` package (TeX Live or
+MiKTeX) you also get the live preview, and images compiled by LaTeX. With LaTeX
+installed, EPS and SVG export also need [Poppler](https://poppler.freedesktop.org/)
+or [Inkscape](https://inkscape.org/).
 
 **Platform notes.**
 
@@ -68,6 +69,8 @@ export also needs [Poppler](https://poppler.freedesktop.org/) or
 * **Figures that stay current.** Schematics are `.hv` files that live beside your
   manuscript, and every save refreshes the `.tex`, `.pdf`, and `.png` exports
   next to them.
+* **Images without LaTeX.** No TeX installation? Export a clean PNG, SVG, or PDF, or
+  paste the circuit straight into a lab report.
 * **Custom components and libraries.** Build your own symbols and reuse them
   across projects.
 * **Offline desktop app.** Uses your local TeX installation; no server required.
