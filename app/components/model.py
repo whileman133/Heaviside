@@ -467,7 +467,17 @@ class ComponentDef:
     (``components/generate_library.py``) so the on-canvas node text lands exactly
     where the compiled figure places it (a transistor's label just right of the
     symbol, an op-amp's centred, a transformer's a unit above). ``(0, 0)`` for
-    kinds without a measured anchor (single-terminal nodes keep their own rule)."""
+    kinds without a measured anchor (single-terminal nodes keep their own rule).
+    Measured with empty text: a separate label is placed here, while inline text
+    uses :attr:`inline_text`."""
+
+    inline_text: tuple[float, float, float, float, float] | None = None
+    """Where CircuiTikZ typesets inline ``node[…] {…}`` text: ``(x, y, width,
+    height, depth)``. ``(x, y)`` is the baseline-left point of empty text (GU,
+    canvas y-down); the rest is how far it moves right per unit of text width, and
+    **up** per unit of text height and depth. An op amp's text moves left by 0.6 of
+    its width (issue #66). ``None`` for path-style and drawing kinds, and for nodes whose
+    text CircuiTikZ gives no fixed place (``oscillator``, ``gridnode``)."""
 
     # ── Custom-component fields (see app.components.custom / spec §custom) ──
     # All default to the "built-in" sentinel values; a built-in ComponentDef is

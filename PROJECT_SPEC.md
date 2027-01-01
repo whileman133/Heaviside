@@ -652,8 +652,14 @@ voltage name is stored in `node_text`. The loader migrates legacy `l=` rail
 labels into that field (§9).
 
 **Node text.** An upright, unmirrored node keeps its text inline in the
-symbol's `{…}`, which CircuiTikZ west-anchors at the shape's `text` anchor, so
-existing drawings are unchanged. A rotated or mirrored node would turn or mirror
+symbol's `{…}`, so existing drawings are unchanged. CircuiTikZ typesets it at the
+shape's `text` anchor, which for many shapes depends on the size of the text: an op
+amp's text moves left by 0.6 of its width, a logic gate's by half, and a `vcc`
+label also moves up by half its height. The measured `inline_text` of each kind
+(`ComponentDef.inline_text`) holds the base point and these factors, and the canvas
+label and its editor apply them (`ComponentItem._layout_node_text`). `oscillator`
+and `gridnode` have no `inline_text`, because CircuiTikZ moves their text with the
+symbol's position in the drawing; their canvas text starts at `text_anchor`. A rotated or mirrored node would turn or mirror
 inline text with it, so it emits an empty text argument and a separate upright
 label at `(node_id.text)` instead (`library.separate_node_label`). That label's
 `anchor=` faces away from the symbol (`library.node_label_anchor`): the compass
@@ -663,7 +669,7 @@ anchor, e.g. `east` for a mirrored transistor, `north` for one rotated 90°,
 amp). The terminal kinds with label placement controls always use a separate
 label at their chosen anchor. DIP and QFP chips keep their label inline with
 counter-rotation unless mirrored, when they use a separate centred label. The
-measured per-kind `text_anchor` positions the upright canvas label and its
+measured per-kind `text_anchor` positions this separate canvas label and its
 editor with the same anchor. See §7.4 for the emitted syntax.
 
 | Kind | Display Name | Canvas Symbol | Label Slots |
@@ -1765,6 +1771,14 @@ label is read as a bogus key and fails compilation (the `=` case manifests as a
 untouched. The shared `split_top_level()` splitter (commas not inside
 `$...$`/`{...}` or escaped) is the single source of truth for this, used by both
 the code generator and the canvas label parser (§5.8).
+
+**Stacked side labels.** CircuiTikZ places the `l`/`a` label of a vertical path
+component by its text baseline, which for a `\shortstack` is the bottom line, so
+the stack would sit too high. When the component is within 5° of vertical and the
+label contains a `\\` line break, `center_stacked_labels()`
+(`app/components/style.py`) emits it as `l={$\vcenter{\hbox{…}}$}`, which centres it
+as on the canvas. One-line labels, horizontal components, and `v`/`i` labels are
+emitted unchanged.
 
 **Brace balancing (TeX-injection containment).** Every user text the generator
 emits inside a `{…}` brace group — the options string, node/text content, wire
@@ -3692,6 +3706,8 @@ and in a menu and that triggering it opens `_ISSUES_URL` via
 `QDesktopServices.openUrl`.
 
 **Issue #49 editing improvements.** *Vertical mirror:* `test_scene.test_mirror_vertical_reflects_pins_top_to_bottom` (every pin reflects across the horizontal line through the position from each starting rotation × mirror; one undo step restores all three fields), `…keeps_user_rotation_and_horizontal_mirror` (rotation / horizontal mirror set while vertically mirrored act on user values; turning it off returns to them), `test_properties.test_transform_section_vertical_mirror_checkbox` (multi-select is one undo step; the other controls show user values; hidden where mirror doesn't apply), and `test_io.test_mirror_v_roundtrips_and_is_omitted_when_off`. *Readable mirrored text:* `test_codegen.test_mirrored_text_gets_the_measured_unflip` (the measured `x`/`y` choice per category and rotation, and the definition emitted with it), `…unflip_only_when_mirrored_and_only_for_listed_text` (no option or definition for unmirrored parts, a text-less `flipflop`, symmetric signs, the en amp, European gates), `…text_unflip_table_names_real_kinds`, `…vertical_mirror_uses_the_flipy_unflip`, and the slow `…mirrored_text_unflip_compiles` (every listed kind, both wraps, node and path options, through pdflatex; skipped without it); `test_items_stroke.test_upright_glyph_cancels_item_rotation_and_mirror`, `…body_text_unmirrors_and_stays_most_upright`, `…glyphs_group_into_printed_labels` (label count per listed kind), `…text_kinds_have_tagged_glyphs`, and `…every_text_kind_paints_mirrored` (paints each listed kind mirrored by direct call, since PySide only prints an exception raised inside a paint it calls itself). *Mirrored-node export:* `test_codegen.test_node_transform_puts_anchors_on_canvas_pins` (the emitted `xscale`/`rotate` options, composed last-listed-first as PGF does, carry every pin's local anchor onto its canvas pin; op amp / npn / nmos / flip-flop D / latch / muxdemux × 8 rotations × mirror — fails 36 cases with the old `rotate, xscale` order) and `…test_mirrored_bipole_box_is_centred_between_its_pins` (§7 Mirror). *Opt-in box wiring:* `test_scene.test_new_box_has_no_wire_connections_until_enabled` (a new rect/circle has no connection points, auto-start or attachment; enabling it is undoable and restores them), `test_properties.test_wire_connections_section_toggles_box_wiring`, and `test_io.test_line_color_and_wire_connections_roundtrip` / `…test_legacy_box_without_key_loads_connectable` (pre-0.12 boxes load connectable); the existing block-diagram tests opt in explicitly. *Colours:* `test_codegen.test_line_color_emits_draw_key_before_fill` (rect/circle/bipole `draw=<c>` with a custom `{rgb,255:…}` fill), `…test_tikz_rgb_color_round_trips_and_clamps`, `test_items_stroke.test_resolve_tikz_color_custom_rgb_and_xcolor_names`, and `test_properties.test_fill_border_line_color_and_custom_pick` (preset line colour; Custom… with a stubbed `_pick_color` stores the rgb form; cancel keeps the old value). *Drag-to-place:* `test_scene.test_drag_to_place_sets_length_from_endpoints` (pins land on the press/release points, one undo step, Place mode stays), `…takes_rotation_from_drag_direction` (±x, ±y, 45°), `…click_and_short_drag_keep_default`, `…not_for_nodes`, and `…escape_mid_drag_keeps_default_visible`.
+
+**Label placement against the compiled figure (issues #65, #66).** `test_preview_render.py` compiles real figures and measures the label's ink: `test_stacked_label_is_centred_beside_a_vertical_component` (label slots × rotations, with and without siunitx) and `test_inline_node_text_matches_the_compiled_figure` (canvas and PDF agree within 1 pt for shapes with each kind of shift). Without LaTeX, `test_codegen.test_stacked_side_labels_are_vertically_centred` pins the emitted source, `test_scene.test_op_amp_text_and_its_editor_shift_left_by_the_text_width` the canvas label, editor and custom components, and `test_generated_library.test_nodes_have_an_inline_text_position` the measured data.
 
 **Symbol line style, line colour and fill (§7.8).** `test_shapes.py` verifies the capability tables against the registry and checks canvas fill pixels. `test_codegen.test_symbol_style_stays_in_component_options` checks option placement and unsupported styles. `test_styled_node_keeps_its_named_wire_anchor` covers anchor preservation. The slow `test_annotated_symbol_fill_stays_inside_body` compiles american and european annotation cases with `pdflatex` and compares raster colours. `test_properties.py` covers row visibility and capability-aware bulk edits with undo. `test_io.py` covers the appearance round trip and format 0.13 compatibility.
 

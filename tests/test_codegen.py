@@ -260,6 +260,26 @@ def test_comma_free_label_value_left_unwrapped() -> None:
     assert "to[R, l=$R_1$]" in src
 
 
+def test_stacked_side_labels_are_vertically_centred() -> None:
+    r"""A label with a ``\\`` line break beside a vertical path component is wrapped
+    in ``\vcenter`` (issue #65); everything else is emitted unchanged."""
+    stack = r"\shortstack{$C_1$\\10\,nF}"
+    centred = rf"{{$\vcenter{{\hbox{{{stack}}}}}$}}"
+
+    for rotation in (90, 270):
+        for mirror in (False, True):
+            src = generate(_schematic(_comp("capacitor", rotation=rotation, mirror=mirror,
+                                            options=rf"l_={{{stack}}}, a={stack}")))
+            assert f"l_={centred}" in src
+            assert f"a={centred}" in src
+
+    # Horizontal components, voltage/current labels and one-line labels are untouched.
+    assert "vcenter" not in generate(_schematic(_comp("capacitor", options=f"l={{{stack}}}")))
+    for options in (rf"v={{{stack}}}", rf"i={{{stack}}}", "l=$C_1$"):
+        src = generate(_schematic(_comp("capacitor", rotation=90, options=options)))
+        assert options in src and "vcenter" not in src
+
+
 def test_protect_label_values_unit() -> None:
     """protect_label_values wraps values bearing a comma or an inner `=`,
     idempotently, leaving plain values and flags alone."""

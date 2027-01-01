@@ -5,6 +5,18 @@ All notable changes to Heaviside are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Two-line labels beside vertical components.** Labels such as
+  `l={\shortstack{$C_1$\\10\,nF}}` are now vertically centered in the preview and
+  exported files, as on the canvas.
+  ([#65](https://github.com/whileman133/Heaviside/issues/65))
+- **Text inside op amps and other symbols.** The canvas now places text in
+  amplifiers, logic gates, flip-flops, blocks, transformers, and supply rails where
+  the LaTeX output does. ([#66](https://github.com/whileman133/Heaviside/issues/66))
+
 ## [0.10.0] - 2026-12-05
 
 ### Added

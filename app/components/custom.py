@@ -183,6 +183,7 @@ def spec_to_component_def(spec: CustomComponentSpec) -> ComponentDef:
         default_span=tuple(spec.default_span),  # type: ignore[arg-type]
         resizable=False,  # Phase 1: geometry is captured at a fixed size
         component_class=SymbolComponent,
+        inline_text=tuple(base["inline_text"]) if "inline_text" in base else None,  # type: ignore[arg-type]
         base_kind=spec.base_kind,
         ctikzset=tuple(spec.ctikzset),
         extra_options=spec.extra_options,

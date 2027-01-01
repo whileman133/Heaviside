@@ -809,6 +809,7 @@ def to_component_def(kind: str, entry: dict) -> ComponentDef:
         # Measured node-text anchor offset (components/generate_library.py); (0,0)
         # when absent.
         text_anchor=tuple(entry.get("text_anchor", (0.0, 0.0))),  # type: ignore[arg-type]
+        inline_text=tuple(entry["inline_text"]) if "inline_text" in entry else None,  # type: ignore[arg-type]
     )
 
 
