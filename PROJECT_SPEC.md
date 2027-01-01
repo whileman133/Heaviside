@@ -1894,6 +1894,12 @@ the wire draw, so the opaque fill paints over the line behind the text.
   text. DIP and QFP chip labels counter-rotate inline, with mirrored chip
   labels using a separate centred node to stay readable. Pin numbering is
   independent.
+- PGF leaves a node's text out of the picture's bounding box, so inline text
+  reaching past its symbol would be cropped. When any component has inline text,
+  the picture starts with `circuitikz.TEXT_BOUNDS_DEF`, which makes PGF count node
+  text toward the bounding box without moving it. The definition is local to the
+  picture, so it also works in snippets, and it contains no `#`, so the source can
+  be pasted into a beamer frame.
 - Path inversion emits `invert` in the component's `to[…]` options. Node
   vertical mirror emits a negative `yscale` while preserving scale magnitude.
 
@@ -3568,7 +3574,7 @@ warning about labels that need LaTeX.
 
 #### Preview Render (`test_preview_render.py`)
 
-`pdf_to_qimage` (QtPdf): a compiled schematic PDF renders to a non-null `QImage`; a higher DPI yields a proportionally larger raster (same source page); garbage input raises cleanly (`CompileError`/`RuntimeError`) rather than crashing. Requires `pdflatex`; no Poppler involved.
+`pdf_to_qimage` (QtPdf): a compiled schematic PDF renders to a non-null `QImage`; a higher DPI yields a proportionally larger raster (same source page); garbage input raises cleanly (`CompileError`/`RuntimeError`) rather than crashing. `test_inline_node_text_is_not_cropped` compiles `npn`, `transformer`, `adder` and `vcc` with long inline text and checks that all of it is on the page and that the bounding-box definition (§7.4) does not move it; `test_codegen.test_text_bounds_definition_only_with_inline_node_text` checks when that definition is emitted. Requires `pdflatex`; no Poppler involved.
 
 #### Math Render (`test_mathrender.py`)
 
