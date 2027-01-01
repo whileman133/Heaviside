@@ -5,6 +5,14 @@ All notable changes to Heaviside are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Cropped text at the edge of a figure.** Text inside transistors, transformers,
+  adders, and other symbols is no longer cut off in the preview and exported files
+  when it extends past the symbol.
+
 ## [0.10.0] - 2026-12-05
 
 ### Added

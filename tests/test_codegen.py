@@ -2995,3 +2995,22 @@ def test_resistor_options_ignored_on_other_kinds() -> None:
     cap.params = {"resistor_width": 1500, "resistor_zigs": 5}
     src = generate(_schematic(cap))
     assert "resistors/" not in src
+
+
+def test_text_bounds_definition_only_with_inline_node_text() -> None:
+    """The bounding-box definition appears once, and only when a symbol prints its
+    own text: not for an empty slot, a separate (rotated) label, or a path part."""
+    from app.codegen.circuitikz import TEXT_BOUNDS_DEF
+
+    def source(*comps: Component) -> str:
+        return generate(_schematic(*comps), y_flip=True)
+
+    def with_text(kind: str, rotation: int = 0) -> Component:
+        comp = _comp(kind, rotation=rotation)
+        comp.node_text = "U1A"
+        return comp
+
+    assert source(with_text("npn"), with_text("adder")).count(TEXT_BOUNDS_DEF) == 1
+    for comp in (_comp("npn"), with_text("npn", 90), with_text("R")):
+        assert "pgfqboxsynced" not in source(comp), comp.kind
+    assert "#" not in TEXT_BOUNDS_DEF   # a parameter breaks source pasted in beamer

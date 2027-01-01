@@ -88,3 +88,33 @@ def test_line_hop_jump_crossings_compile() -> None:
     assert "jump crossing" in src
     pdf = compile_tex(build_tex(src))           # raises CompileError on failure
     assert pdf[:4] == b"%PDF"
+
+
+@pytest.mark.parametrize("kind", ["npn", "transformer", "adder", "vcc"])
+def test_inline_node_text_is_not_cropped(kind) -> None:
+    """Text reaching past its symbol stays on the page, and is not moved by the
+    definition that keeps it there."""
+    from app.codegen.circuitikz import TEXT_BOUNDS_DEF
+
+    comp = Component(id="n1", kind=kind, position=(0.0, 0.0), rotation=0, options="",
+                     node_text="U1A $y_g$", label_color="red")
+    src = generate(Schematic(version="0.1", name="t", components=[comp], wires=[]),
+                   y_flip=True)
+    end = r"\end{circuitikz}"
+    padded = src.replace(end, r"\path (-2,-4) rectangle (4,2);" + end)
+
+    def render(source: str):  # noqa: ANN202
+        return pdf_to_qimage(compile_tex(build_tex(source)), dpi=144)
+
+    def text_box(img) -> tuple[int, int, int, int]:  # noqa: ANN001
+        """Left, top, width and height (px) of the red ink."""
+        hits = [(x, y) for y in range(img.height()) for x in range(img.width())
+                if (c := img.pixelColor(x, y)).red() > 150
+                and c.green() < 110 and c.blue() < 110]
+        assert hits, "no text on the page"
+        xs, ys = zip(*hits)
+        return min(xs), min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+
+    plain = render(padded.replace(TEXT_BOUNDS_DEF, ""))     # all text, no definition
+    assert render(padded) == plain
+    assert text_box(render(src))[2:] == pytest.approx(text_box(plain)[2:], abs=1)
