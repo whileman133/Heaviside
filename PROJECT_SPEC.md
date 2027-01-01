@@ -1012,7 +1012,7 @@ siunitx. See §7.2 for why the free-form custom preamble is *not* forwarded.
 **Per-side placement (orientation-aware).** The options string is parsed into the
 side-placed slot families (`l`/`v`/`i`/`a`; the in-body `t=` and styling flags are
 excluded). Each slot is placed **traversal-relative** to the component's on-screen
-lead axis: a per-family default side (`l` above, `v` below) with `^`/`_` overriding
+lead axis: a per-family default side (`l`/`i` above, `v`/`a` below) with `^`/`_` overriding
 it, centred on the component and cleared past the body. Because the preview's Y-flip
 makes the rendered PDF match the canvas, the on-screen side equals the side
 CircuiTikZ draws — for rotated/mirrored bodies too. Resizable components
@@ -2254,8 +2254,30 @@ in a LaTeX document (or any other consumer). All reuse the §8.1 compile pipelin
    (QtPdf — no extra dependency) at the **PNG resolution** preference (default 300
    dpi, §10.8) and saves it with `QImage.save`.
 
-Unlike the §8.5 `.tex` snippet, these formats require `pdflatex` to be available
-at export time (and `pdftocairo` for EPS/SVG), but the result is a self-contained
+**Without LaTeX.** When `pdflatex` is missing (`check_dependencies()`), the PDF,
+SVG and PNG exports, auto-export, and Copy as Image draw the figure from the canvas
+instead (`app/canvas/export.py`, `CanvasFigure`). With `pdflatex` present they always
+use the compile pipeline. EPS always needs LaTeX, since Qt cannot write it.
+
+- The figure is drawn by a private scene holding a copy of the document, so the
+  selection, hover, and edits in progress never appear. Labels are typeset
+  synchronously (`mathrender.render_inline`).
+- `style.figure_mode()` switches to the light palette and turns `SHOW_EDIT_MARKS` off
+  while drawing; rectangle text then overflows its box, as in LaTeX, instead of being
+  clipped. Items must check that flag before painting anything that is not
+  part of the figure: pin and connection dots, the `open` guide line and its label
+  backdrop, the empty-text placeholder, and the degenerate-wire ✕. The scene paints
+  no paper or grid.
+- The figure is cropped to its painted pixels plus 4 pt, at 1 GU = 1 cm like the
+  compiled figure. PNG uses the PNG-resolution preference on white; PDF
+  (`QPdfWriter`) and SVG (`QSvgGenerator`) are vector.
+- The status bar says the figure was drawn without LaTeX. Labels that ziamath would
+  print as raw source (`\SI`, `\shortstack`, preamble macros; `CanvasFigure.untypeset`)
+  are named in a warning after the file is written or copied, or in the status bar
+  for auto-export.
+
+Unlike the §8.5 `.tex` snippet, the compiled formats require `pdflatex` at export
+time (and `pdftocairo` for EPS/SVG), but the result is a self-contained
 image that does not need the host document to load `circuitikz`. Compile or
 conversion failures are reported in a dialog (the `pdflatex` log is included for
 compile errors) and leave no file behind. For a `pdflatex`/`lualatex` workflow,
@@ -2263,7 +2285,7 @@ PDF is the natural choice; EPS is for `latex`+`dvips` PostScript workflows; SVG
 suits the web and vector editors (Inkscape, Illustrator); PNG is a portable
 raster for slides/docs.
 
-**Copy to clipboard.** **File ▸ Copy Figure as PNG** (`Ctrl+Shift+C`), and a Copy
+**Copy to clipboard.** **Edit ▸ Copy as Image** (`Ctrl+Shift+C`), and a Copy
 PNG icon button in the LaTeX preview header (§10.5), place the compiled figure on
 the clipboard as a raster image (`pdf_to_qimage` at the PNG-resolution preference →
 `clipboard().setImage`) for pasting into slides/docs/chat. **Only PNG is offered**:
@@ -2272,13 +2294,14 @@ regardless of the source flavor, so the earlier Copy PDF / Copy SVG (with macOS
 pasteboard-UTI vector flavors) were dropped as misleading — vector output stays
 available via **Export** (PDF/EPS/SVG). The copied figure always uses the **light**
 export template (`build_tex` without `dark`), so dark mode never affects what is
-pasted. Needs `pdflatex`; failures report as for export.
+pasted. Without `pdflatex` the image is drawn from the canvas, as above; failures
+report as for export.
 
 ### 8.7 Dependencies
 
-- `pdflatex` is needed for the **PDF preview pane** (§8.1) and the **PDF/EPS/SVG image exports** (§8.6). Its presence is checked by `check_dependencies`. When it is missing, **no dialog is shown** — instead the preview pane itself displays a light, centred "LaTeX not found" notice (an info icon, an explanation that `pdflatex` is not on the `PATH`, and an OS-specific install recommendation linking MacTeX / MiKTeX / TeX Live, plus a pointer to Preferences ▸ Tools). The notice is set at startup when the tool is absent and refreshed on every compile attempt (`_PreviewPanel.show_no_latex()`), so configuring a path or installing LaTeX clears it on the next compile. Genuine compile *errors* (LaTeX present, document fails) still use the red error strip.
+- `pdflatex` is needed for the **PDF preview pane** (§8.1) and **EPS export**, and is used for the other image exports when present; without it they are drawn from the canvas (§8.6). Its presence is checked by `check_dependencies`. When it is missing, **no dialog is shown** — instead the preview pane itself displays a light, centred "LaTeX not found" notice (an info icon, an explanation that `pdflatex` is not on the `PATH`, and an OS-specific install recommendation linking MacTeX / MiKTeX / TeX Live, plus a pointer to Preferences ▸ Tools). The notice is set at startup when the tool is absent and refreshed on every compile attempt (`_PreviewPanel.show_no_latex()`), so configuring a path or installing LaTeX clears it on the next compile. Genuine compile *errors* (LaTeX present, document fails) still use the red error strip.
 - **Tool discovery.** Which binary runs for each external tool (`pdflatex`, `latex`, `dvisvgm`, `pdftocairo`, `inkscape`) is resolved by `app/preview/tools.py`: an explicit **user-configured path** (Preferences → Tools, §10.8) wins when it points at a runnable file, otherwise the tool is looked up on the `PATH` (augmented on macOS with common install dirs a Finder/Dock launch would not inherit), and finally any well-known install locations for that tool (`_EXTRA_TOOL_CANDIDATES` — Inkscape's macOS `.app` and Windows `Program Files` binaries). The UI pushes the configured paths into `tools.set_tool_paths()` at startup and when preferences change; `tools` has no Qt dependency, so the codegen/preview modules never touch `QSettings`.
-- **On-canvas equation labels need no LaTeX.** They render via the bundled, pure-Python **ziamath** engine when `latex`/`dvisvgm` are absent (§8.4); when those are present the higher-fidelity LaTeX engine is used instead. So drawing, typeset canvas labels, CircuiTikZ source generation, and the `.tex` export all work with no LaTeX install — only the PDF preview and image exports require it.
+- **On-canvas equation labels need no LaTeX.** They render via the bundled, pure-Python **ziamath** engine when `latex`/`dvisvgm` are absent (§8.4); when those are present the higher-fidelity LaTeX engine is used instead. So drawing, typeset canvas labels, CircuiTikZ source generation, and the `.tex` export and the PDF/SVG/PNG exports (§8.6) all work with no LaTeX install — only the PDF preview and EPS export require it.
 - The PDF preview is rendered by the `QtPdf` module that ships with PySide6 — no external process and no Poppler. There is no `pdf2image`/Poppler dependency for the preview.
 - A PDF→vector converter — `pdftocairo` (Poppler, preferred) **or** `inkscape` (automatic fallback) — is required **only** for EPS and SVG export (§8.6). It is checked on demand in `pdf_to_eps`/`pdf_to_svg` (not at startup), so users who never export EPS or SVG are not warned about a missing converter.
 - The `circuitikz` LaTeX package must be installed in the TeX distribution (for the preview and image exports).
@@ -2880,15 +2903,16 @@ Current settings:
 | Auto-export PDF on save | `export/auto_pdf_on_save` | **on** | After a successful save of `<name>.hv`, also write `<name>.pdf` beside the schematic. On by default: PDF is the figure format LyX/Overleaf/pdflatex include natively, and it needs nothing beyond the pdflatex compile the preview already requires. |
 | Auto-export EPS on save | `export/auto_eps_on_save` | off | After a successful save, also write `<name>.eps` beside the schematic. |
 | Auto-export SVG on save | `export/auto_svg_on_save` | **off** | After a successful save, also write `<name>.svg` beside the schematic. Off by default: SVG serves non-LaTeX destinations and is the only format needing a PDF→vector converter (pdftocairo or Inkscape, §8.6) — defaulting it on made converter-less saves fail the export with a status-bar notice on every save. A missing tool still fails this export non-fatally (status bar), never the save. |
-| Auto-export PNG on save | `export/auto_png_on_save` | **on** | After a successful save, also write `<name>.png` (rendered at the PNG-resolution preference) beside the schematic. Needs pdflatex. |
-| PNG resolution | `export/png_dpi` | **300** | Dots-per-inch for **Copy PNG** and **PNG export / auto-export** (300 dpi is publication grade). A spin box (72–1200) in the Auto-export group. The accessor **clamps the stored value to 72–1200 on read**, so a corrupt or hand-edited settings file cannot drive a pathological render size. |
+| Auto-export PNG on save | `export/auto_png_on_save` | **on** | After a successful save, also write `<name>.png` (rendered at the PNG-resolution preference) beside the schematic. |
+| PNG resolution | `export/png_dpi` | **300** | Dots-per-inch for **Copy as Image** and **PNG export / auto-export** (300 dpi is publication grade). A spin box (72–1200) in the Auto-export group. The accessor **clamps the stored value to 72–1200 on read**, so a corrupt or hand-edited settings file cannot drive a pathological render size. |
 | Force built-in (ziamath) renderer | `render/force_ziamath` | off | Typeset on-canvas equation labels with the bundled pure-Python ziamath engine even when system LaTeX is present (§8.4). A debug aid; ziamath is used automatically anyway when LaTeX is absent. Toggling re-typesets existing labels (`retypeset_labels`). |
 | Tool paths | `tools/pdflatex`, `tools/latex`, `tools/dvisvgm`, `tools/pdftocairo`, `tools/inkscape` | empty (auto-detect) | Explicit path to each external tool (§8.7). Blank = discover on `PATH`. A **Tools** group in the dialog provides a field + **Browse…** per tool with live status (found-on-PATH / will-use-this-path / not-found). Applied via `tools.set_tool_paths()` on accept, then the dependency check, label re-typeset, and recompile re-run. |
 | Component placement shortcuts | `keybindings/component_shortcuts` | `DEFAULT_COMPONENT_SHORTCUTS` (`r`/`c`/`l`/`d`/`g`/`t`/`v`/`i`) | The key → component-kind placement map (§10.2), edited in the **Shortcuts** tab and stored as JSON. Sanitised on read/write (reserved `s`/`w`/`p`, non-letter keys, and unknown kinds dropped). Applied to the canvas via `SchematicView.set_placement_shortcuts` at startup and on accept. |
 
 When any is enabled, `_do_save()` calls `_auto_export()`. The `.tex` snippet is
 generated directly (`generate()` → `build_snippet()`, pure Python — **no LaTeX
-install required**); the image formats share a **single** compile (reusing the
+install required**). Without `pdflatex`, the PDF/SVG/PNG siblings are drawn from the
+canvas on the UI thread (§8.6). Otherwise the image formats share a **single** compile (reusing the
 §8.6 pipeline), with the one PDF converted via `pdf_to_eps()` / `pdf_to_svg()` /
 `pdf_to_qimage()` (PNG) as requested. This keeps an `\input{<name>.tex}` or `\includegraphics{<name>.pdf}`
 (or `.eps`/`.svg`) in a LaTeX document in sync with the schematic without a manual
@@ -2972,6 +2996,7 @@ heaviside/
 │   ├── resources.py               # resource_path(): frozen-safe bundled-file resolution
 │   ├── update.py                  # Opt-out update notifier (GitHub Releases check, §11.2)
 │   ├── canvas/
+│   │   ├── export.py              # CanvasFigure: PNG/SVG/PDF drawn without LaTeX (§8.6)
 │   │   ├── scene.py               # SchematicScene(QGraphicsScene) + interaction state machine
 │   │   ├── geometry.py            # Pure geometry helpers (snap/coord conversion, span
 │   │   │                          #   rotation mapping, segment proximity) — no Qt scene state
@@ -3038,6 +3063,7 @@ heaviside/
     ├── test_tools.py              # external-tool path resolution (override vs PATH)
     ├── test_mainwindow.py         # MainWindow auto-export + label re-typeset (offscreen Qt)
     ├── test_welcome.py            # welcome screen + Help dialog reference tables (offscreen Qt)
+    ├── test_canvas_export.py      # LaTeX-free PNG/PDF/SVG figures drawn from the canvas
     ├── test_preview_render.py     # QtPdf preview rendering (offscreen Qt + pdflatex)
     ├── test_mathrender.py         # on-canvas math vector rendering + slot parsing (offscreen Qt; LaTeX render gated, ziamath/engine tests ungated)
     ├── test_svgsym.py             # symbol geometry incl. glyph (+/-) reconstruction
@@ -3531,6 +3557,14 @@ The pure (Qt-free) command layer is unit-tested directly (undo/redo behaviour al
 #### Preview Worker (`test_worker.py`)
 
 `PreviewWorker` thread lifecycle: `shutdown()` stops the background `QThread`; it is idempotent (safe to call from both `closeEvent` and `aboutToQuit`); and emitting `QApplication.aboutToQuit` stops the thread even when the window's `closeEvent` never fired.
+
+#### Canvas Figure Export (`test_canvas_export.py`)
+
+Runs without LaTeX. Checks that no editing aid is painted for any registry kind, in
+dark mode too, that the live canvas state does not leak into the figure, and the crop
+and physical size of PNG, PDF and SVG output. `test_mainwindow.py` covers the
+fallback in the export commands, Copy as Image, and auto-export, including the
+warning about labels that need LaTeX.
 
 #### Preview Render (`test_preview_render.py`)
 

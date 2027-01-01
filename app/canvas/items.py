@@ -732,7 +732,7 @@ class _SlotLabel(QGraphicsItem):
         # line, so give them an opaque backdrop with a little padding to keep
         # the line from appearing to run into the text. Node text opts out
         # (transparent, to match CircuiTikZ).
-        if self._centered and self._opaque_bg:
+        if self._centered and self._opaque_bg and style.SHOW_EDIT_MARKS:
             painter.fillRect(
                 self._scaled_rect().adjusted(
                     -_LABEL_BG_PAD, -_LABEL_BG_PAD, _LABEL_BG_PAD, _LABEL_BG_PAD
@@ -1440,11 +1440,11 @@ class ComponentItem(QGraphicsItem):
 
         Every family (`l`/`v`/`i`/`a`) is placed on its *traversal-relative*
         side: the ``^`` (and default-`l`) form sits left of the lead direction,
-        the ``_`` (and default-`v`) form sits right.  Because the preview's
+        the ``_`` (and default-`v`/`a`) form sits right.  Because the preview's
         Y-flip makes the rendered PDF a faithful visual match of the canvas, the
         on-screen left/right side equals the side CircuiTikZ draws the
         annotation on — for both horizontal and rotated elements alike.
-        :func:`slot_side` encodes the per-family default (`l` above, `v` below)
+        :func:`slot_side` encodes the per-family default (`l` above, `v`/`a` below)
         and the ``^``/``_`` overrides.
 
         Exception: a **voltage source** places its *default* (unsuffixed) ``v``
@@ -1906,7 +1906,8 @@ class ComponentItem(QGraphicsItem):
             painter.setPen(Qt.NoPen)
 
         # --- pin indicator dots ------------------------------------------
-        if not self._ghost and not _is_terminal_marker(self._component.kind):
+        if (style.SHOW_EDIT_MARKS and not self._ghost
+                and not _is_terminal_marker(self._component.kind)):
             painter.setPen(self._pin_pen())
             painter.setBrush(self._pin_brush())
             # Use the snapped grid pins for a scaled gate, else the base offsets.
@@ -2020,7 +2021,7 @@ class _ResizableTwoTerminalItem(ComponentItem):
         color = self._body_color()
         ep = self._endpoint_px()
         self._draw_body(painter, color, ep)
-        if not self._ghost:
+        if style.SHOW_EDIT_MARKS and not self._ghost:
             painter.setPen(self._pin_pen())
             painter.setBrush(self._pin_brush())
             for pt in (QPointF(0.0, 0.0), ep):
@@ -2085,6 +2086,8 @@ class OpenItem(_ResizableTwoTerminalItem):
     """
 
     def _draw_body(self, painter: QPainter, color: str, ep: QPointF) -> None:
+        if not style.SHOW_EDIT_MARKS:      # CircuiTikZ draws nothing for ``open``
+            return
         painter.save()
         painter.setOpacity(OPEN_ANNOTATION_OPACITY)
         painter.setPen(_pen(color, LINE_W))
@@ -2729,7 +2732,8 @@ class WireItem(QGraphicsItem):
     def paint(self, painter: QPainter, option, widget=None) -> None:  # noqa: ANN001
         pts_gu = self._draw_points()
         if len(pts_gu) == 1:
-            self._paint_degenerate(painter, pts_gu[0])
+            if style.SHOW_EDIT_MARKS:
+                self._paint_degenerate(painter, pts_gu[0])
             return
         if len(pts_gu) < 2:
             return
@@ -3216,7 +3220,7 @@ class TextNodeItem(_DrawingAnnotationBase):
             painter.setPen(QPen(self._custom_label_color(color)))
             painter.setBrush(Qt.NoBrush)
             painter.drawText(rect, Qt.AlignCenter, text)
-        else:
+        elif style.SHOW_EDIT_MARKS:
             # Empty text: draw a dashed placeholder box with "Text" hint.
             painter.setPen(_pen(color, LINE_W, Qt.DashLine))
             painter.setBrush(Qt.NoBrush)
@@ -3679,12 +3683,15 @@ class RectItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
         _, fy = LABEL_DIRECTIONS[comp.rect_text_anchor]
         vertical = {0: Qt.AlignTop, 0.5: Qt.AlignVCenter, 1: Qt.AlignBottom}
         painter.save()
-        painter.setClipRect(area, Qt.IntersectClip)
+        flags = horizontal[comp.rect_text_align] | vertical[fy] | Qt.TextWordWrap
+        if style.SHOW_EDIT_MARKS:
+            painter.setClipRect(area, Qt.IntersectClip)
+        else:                      # LaTeX lets long text run past the box
+            flags |= Qt.TextDontClip
         painter.setFont(_fonted_qfont(comp))
         ink = _resolve_tikz_color(comp.rect_text_color) if comp.rect_text_color else QColor(color)
         painter.setPen(ink)
-        painter.drawText(area, horizontal[comp.rect_text_align] | vertical[fy] | Qt.TextWordWrap,
-                         comp.rect_text)
+        painter.drawText(area, flags, comp.rect_text)
         painter.restore()
 
     def _connection_dots_local(self) -> list[QPointF]:
@@ -3716,6 +3723,8 @@ class RectItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
         return out
 
     def _draw_connection_dots(self, painter: QPainter) -> None:
+        if not style.SHOW_EDIT_MARKS:
+            return
         # No dots on a ghost, or on a box whose wire connections are off (the
         # default: an enclosure, not a block-diagram node).
         if self._ghost or not getattr(self.component, "wire_connections", False):
@@ -3917,7 +3926,7 @@ class BipoleItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
         color = self._body_color()
         ep = self._endpoint_px()
         self._draw_body(painter, color, ep)
-        if not self._ghost:
+        if style.SHOW_EDIT_MARKS and not self._ghost:
             painter.setPen(self._pin_pen())
             painter.setBrush(self._pin_brush())
             for pt in (QPointF(0.0, 0.0), ep):
@@ -4106,7 +4115,8 @@ class _ResizableNodeItem(ComponentItem):
             else:
                 painter.drawPath(path)
         # Pin markers at the scaled offsets, constant radius.
-        if not self._ghost and not _is_terminal_marker(self._component.kind):
+        if (style.SHOW_EDIT_MARKS and not self._ghost
+                and not _is_terminal_marker(self._component.kind)):
             painter.setPen(self._pin_pen())
             painter.setBrush(self._pin_brush())
             for pdef in self._resolved_pins():

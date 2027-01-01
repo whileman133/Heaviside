@@ -66,6 +66,7 @@ from PySide6.QtWidgets import (
 from app import update as _update
 from app.resources import resource_path
 from app.version import __version__
+from app.canvas.export import CanvasFigure
 from app.canvas.scene import Mode, SchematicScene  # noqa: F401 (Mode used in type hints)
 from app.canvas.view import SchematicView
 from app.canvas import style
@@ -184,6 +185,10 @@ class _AutoExportJob:
     png_dpi: int
     siunitx: bool        # document preamble settings (snapshotted with source)
     preamble: str
+    # Files already drawn from the canvas on the UI thread (no LaTeX, §8.6).
+    canvas_written: tuple[str, ...] = ()
+    canvas_failed: tuple[str, ...] = ()
+    canvas_note: str = ""
 
 
 @dataclass
@@ -197,6 +202,7 @@ class _AutoExportResult:
     written: list[str]
     failed: list[str]
     compile_error: str | None = None
+    note: str = ""       # how the canvas-drawn images came out
     png: "tuple[bytes, Path, int] | None" = None
 
 
@@ -209,8 +215,8 @@ def _run_auto_export_job(job: _AutoExportJob) -> _AutoExportResult:
     would race the UI garbage collector (§8.1), so the result carries the compiled
     PDF bytes for the UI thread to render (see ``_on_auto_export_finished``).
     """
-    written: list[str] = []
-    failed: list[str] = []
+    written = list(job.canvas_written)
+    failed = list(job.canvas_failed)
 
     def _export(suffix: str, produce) -> None:  # noqa: ANN001
         target = job.path.with_suffix(suffix)
@@ -234,7 +240,8 @@ def _run_auto_export_job(job: _AutoExportJob) -> _AutoExportResult:
             pdf_bytes = compile_tex(build_tex(
                 job.source, siunitx=job.siunitx, extra_preamble=job.preamble))
         except (CompileError, OSError, RuntimeError) as exc:
-            return _AutoExportResult(written, failed, compile_error=str(exc))
+            return _AutoExportResult(written, failed, compile_error=str(exc),
+                                     note=job.canvas_note)
         if job.want_pdf:
             _export(".pdf", lambda t: t.write_bytes(pdf_bytes))
         if job.want_eps:
@@ -244,17 +251,18 @@ def _run_auto_export_job(job: _AutoExportJob) -> _AutoExportResult:
         if job.want_png:
             png = (pdf_bytes, job.path.with_suffix(".png"), job.png_dpi)
 
-    return _AutoExportResult(written, failed, png=png)
+    return _AutoExportResult(written, failed, note=job.canvas_note, png=png)
 
 
 def _format_export_message(result: _AutoExportResult) -> str:
     """Status-bar message for a finished auto-export (PNG already rendered)."""
-    if result.compile_error is not None:
-        if result.written:
-            return ("Auto-exported " + ", ".join(result.written)
-                    + f" · compile failed ({result.compile_error})")
-        return f"Auto-export failed ({result.compile_error})"
     msg = "Auto-exported " + ", ".join(result.written) if result.written else ""
+    if result.note and msg:
+        msg += f" ({result.note})"
+    if result.compile_error is not None:
+        if msg:
+            return f"{msg} · compile failed ({result.compile_error})"
+        return f"Auto-export failed ({result.compile_error})"
     if result.failed:
         msg = (msg + " · " if msg else "") + "failed: " + "; ".join(result.failed)
     return msg or "Auto-export: nothing written"
@@ -674,13 +682,6 @@ class MainWindow(QMainWindow):
 
         file_menu.addSeparator()
 
-        self._act_copy_png = QAction("Copy Figure as PN&G", self)
-        self._act_copy_png.setShortcut(QKeySequence("Ctrl+Shift+C"))
-        self._act_copy_png.triggered.connect(self._on_copy_png)
-        file_menu.addAction(self._act_copy_png)
-
-        file_menu.addSeparator()
-
         act_quit = QAction("&Quit", self)
         act_quit.setShortcut(QKeySequence.Quit)
         act_quit.triggered.connect(self.close)
@@ -710,6 +711,11 @@ class MainWindow(QMainWindow):
         self._act_copy.setShortcut(QKeySequence.Copy)
         self._act_copy.triggered.connect(self._scene.copy_selection)
         edit_menu.addAction(self._act_copy)
+
+        self._act_copy_png = QAction("Copy as &Image", self)
+        self._act_copy_png.setShortcut(QKeySequence("Ctrl+Shift+C"))
+        self._act_copy_png.triggered.connect(self._on_copy_png)
+        edit_menu.addAction(self._act_copy_png)
 
         self._act_paste = QAction("&Paste", self)
         self._act_paste.setShortcut(QKeySequence.Paste)
@@ -1513,8 +1519,18 @@ class MainWindow(QMainWindow):
             self._status_compile.setText(f"Auto-export failed ({exc})")
             return
 
+        canvas_written: list[str] = []
+        canvas_failed: list[str] = []
+        canvas_note = ""
+        if self._exports_from_canvas() and (want_pdf or want_svg or want_png):
+            canvas_note = self._draw_auto_exports(Path(path), canvas_written, canvas_failed,
+                                                  pdf=want_pdf, svg=want_svg, png=want_png)
+            want_pdf = want_svg = want_png = False
+
         sch = self._scene.schematic
         job = _AutoExportJob(
+            canvas_written=tuple(canvas_written), canvas_failed=tuple(canvas_failed),
+            canvas_note=canvas_note,
             path=Path(path), source=source,
             want_tex=want_tex, want_pdf=want_pdf, want_eps=want_eps,
             want_svg=want_svg, want_png=want_png,
@@ -1527,6 +1543,33 @@ class MainWindow(QMainWindow):
             self._auto_export_pending = job
             return
         self._dispatch_auto_export(job)
+
+    def _draw_auto_exports(self, path: Path, written: list[str], failed: list[str],
+                           *, pdf: bool, svg: bool, png: bool) -> str:
+        """Write the wanted image siblings of *path* from the canvas (UI thread: it
+        draws with Qt, and takes a fraction of a second). Each format is independent. Returns a note for
+        the status bar."""
+        try:
+            figure = CanvasFigure(self._scene.schematic)
+        except Exception as exc:  # noqa: BLE001 — never block the save
+            failed.append(f"images ({exc})")
+            return ""
+        for wanted, suffix, produce in (
+            (pdf, ".pdf", figure.to_pdf),
+            (svg, ".svg", figure.to_svg),
+            (png, ".png", lambda: figure.to_png(self._prefs.png_dpi)),
+        ):
+            if not wanted:
+                continue
+            target = path.with_suffix(suffix)
+            try:
+                target.write_bytes(produce())
+                written.append(target.name)
+            except (OSError, ValueError) as exc:
+                failed.append(f"{target.name} ({exc})")
+        if figure.untypeset:
+            return "drawn without LaTeX; could not typeset " + ", ".join(figure.untypeset)
+        return "drawn without LaTeX"
 
     def _dispatch_auto_export(self, job: _AutoExportJob) -> None:
         self._auto_export_busy = True
@@ -1896,6 +1939,54 @@ class MainWindow(QMainWindow):
             return
         self._status_compile.setText(f"Exported to {Path(path).name}")
 
+    def _exports_from_canvas(self) -> bool:
+        """Whether images are drawn from the canvas, because ``pdflatex`` is missing."""
+        return bool(check_dependencies())
+
+    def _canvas_figure(self, title: str) -> CanvasFigure | None:
+        """The open document drawn from the canvas, or None (reported) on failure."""
+        self._flush_inspector_edits()
+        try:
+            return CanvasFigure(self._scene.schematic)
+        except ValueError as exc:
+            QMessageBox.critical(self, title, str(exc))
+            return None
+
+    def _warn_untypeset(self, figure: CanvasFigure) -> None:
+        """Name the labels that only LaTeX can typeset, if the figure has any."""
+        if figure.untypeset:
+            QMessageBox.warning(
+                self, "Some Labels Need LaTeX",
+                "LaTeX is not installed, so the built-in renderer drew this figure. "
+                "It could not typeset these labels correctly:\n\n"
+                + "\n".join(figure.untypeset))
+
+    def _export_from_canvas(self, name: str, file_filter: str, produce) -> None:  # noqa: ANN001
+        """Export an image without LaTeX (§8.6). *produce* turns the
+        :class:`CanvasFigure` into the file's bytes."""
+        figure = self._canvas_figure("Export Error")
+        if figure is None:
+            self._status_compile.setText("Export failed")
+            return
+        suffix = f".{name.lower()}"
+        default_name = (self._current_path.stem if self._current_path else "untitled") + suffix
+        path, _ = QFileDialog.getSaveFileName(
+            self, f"Export to {name}", self._save_suggestion(default_name),
+            f"{file_filter};;All Files (*)")
+        if not path:
+            return
+        if not path.endswith(suffix):
+            path += suffix
+        try:
+            Path(path).write_bytes(produce(figure))
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "Export Error", str(exc))
+            self._status_compile.setText("Export failed")
+            return
+        self._status_compile.setText(
+            f"Exported to {Path(path).name} (drawn without LaTeX)")
+        self._warn_untypeset(figure)
+
     def _compile_to_pdf(self, *, quiet: bool = False) -> bytes | None:
         """Generate source and compile it to PDF bytes for image export.
 
@@ -1925,6 +2016,10 @@ class MainWindow(QMainWindow):
 
     def _on_export_pdf(self) -> None:
         """Export the schematic as a compiled PDF image (§8.6)."""
+        if self._exports_from_canvas():
+            self._export_from_canvas("PDF", "PDF Document (*.pdf)",
+                                     CanvasFigure.to_pdf)
+            return
         self._status_compile.setText("Compiling…")
         pdf_bytes = self._compile_to_pdf()
         if pdf_bytes is None:
@@ -1975,6 +2070,10 @@ class MainWindow(QMainWindow):
 
     def _on_export_svg(self) -> None:
         """Export the schematic as an SVG image (compile then convert, §8.6)."""
+        if self._exports_from_canvas():
+            self._export_from_canvas("SVG", "SVG Image (*.svg)",
+                                     CanvasFigure.to_svg)
+            return
         self._status_compile.setText("Compiling…")
         pdf_bytes = self._compile_to_pdf()
         if pdf_bytes is None:
@@ -2003,6 +2102,10 @@ class MainWindow(QMainWindow):
 
     def _on_export_png(self) -> None:
         """Export the schematic as a raster PNG at the configured DPI (§8.6)."""
+        if self._exports_from_canvas():
+            self._export_from_canvas("PNG", "PNG Image (*.png)",
+                                     lambda figure: figure.to_png(self._prefs.png_dpi))
+            return
         self._status_compile.setText("Compiling…")
         pdf_bytes = self._compile_to_pdf()
         if pdf_bytes is None:
@@ -2032,18 +2135,28 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _on_copy_png(self) -> None:
-        """Copy the compiled figure to the clipboard as a raster image (PNG).
+        """Copy the figure to the clipboard as a raster image (PNG).
 
-        The schematic is compiled to PDF and rendered to a QImage (QtPdf, no
+        Without ``pdflatex`` the figure is drawn from the canvas. Otherwise the schematic is compiled to PDF and rendered to a QImage (QtPdf, no
         Poppler) at the configured PNG resolution (Preferences → PNG resolution,
         default 300 dpi), then placed on the clipboard so it can be pasted into
-        slides, docs, chat, etc. Requires ``pdflatex``.
+        slides, docs, chat, etc.
 
         Only PNG is offered (not PDF/SVG): the common paste targets — Word,
         PowerPoint, Google Docs — rasterize a pasted figure anyway, so a single
         high-resolution PNG is the honest, useful option. Vector output stays
         available via File ▸ Export.
         """
+        if self._exports_from_canvas():
+            figure = self._canvas_figure("Copy Error")
+            if figure is None:
+                self._status_compile.setText("Copy failed")
+                return
+            QGuiApplication.clipboard().setImage(figure.to_image(self._prefs.png_dpi))
+            self._status_compile.setText(
+                f"Copied image to clipboard ({self._prefs.png_dpi} dpi, drawn without LaTeX)")
+            self._warn_untypeset(figure)
+            return
         self._status_compile.setText("Compiling…")
         pdf_bytes = self._compile_to_pdf()
         if pdf_bytes is None:
@@ -2057,7 +2170,7 @@ class MainWindow(QMainWindow):
             return
         QGuiApplication.clipboard().setImage(image)
         self._status_compile.setText(
-            f"Copied figure to clipboard (PNG, {self._prefs.png_dpi} dpi)"
+            f"Copied image to clipboard ({self._prefs.png_dpi} dpi)"
         )
 
     def _confirm_discard(self) -> bool:
@@ -2863,8 +2976,9 @@ class _PreviewPanel(QWidget):
             'font-weight:600;">LaTeX not found</div>'
             f'<div style="color:{theme.TEXT_MUTED}; font-size:11px; '
             'margin-top:8px;">Heaviside could not find <b>pdflatex</b> on your '
-            'PATH. The live preview and PDF/PNG export need a LaTeX distribution '
-            'with the <b>circuitikz</b> package.</div>'
+            'PATH. The live preview and EPS export need a LaTeX distribution with '
+            'the <b>circuitikz</b> package. PDF, SVG, and PNG exports are drawn '
+            'from the canvas instead.</div>'
             f'<div style="color:{theme.TEXT_MUTED}; font-size:11px; '
             f'margin-top:8px;">{_latex_install_hint()}</div>'
             f'<div style="color:{theme.TEXT_MUTED}; font-size:11px; '

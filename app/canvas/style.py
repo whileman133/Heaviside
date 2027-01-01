@@ -7,6 +7,9 @@ current zoom transform automatically, so these constants stay fixed at all zoom
 levels — they define the *schematic-space* geometry of each symbol.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 from app.resources import component_data_path, resource_path
 
 # ---------------------------------------------------------------------------
@@ -108,6 +111,23 @@ def set_dark(on: bool) -> None:
 def is_dark() -> bool:
     """True if the dark palette is currently active."""
     return COLOR_BACKGROUND == _DARK["COLOR_BACKGROUND"]
+
+
+#: False while drawing a figure for export: the editing aids (pin dots, connection
+#: dots, the voltage annotation's guide line, placeholders) are left out.
+SHOW_EDIT_MARKS: bool = True
+
+
+@contextmanager
+def figure_mode() -> Iterator[None]:
+    """Draw the canvas as an exported figure: the light palette, no editing aids."""
+    saved = {name: globals()[name] for name in (*_LIGHT, "SHOW_EDIT_MARKS")}
+    globals().update(_LIGHT, SHOW_EDIT_MARKS=False)
+    try:
+        yield
+    finally:
+        globals().update(saved)
+
 
 # Opacity applied to the voltage-annotation (open) connecting line so it reads
 # as a translucent annotation rather than a solid/dashed wire (§5.9).
