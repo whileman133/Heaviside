@@ -45,6 +45,40 @@ def _panel():
     return SourcePanel()
 
 
+def test_source_copy_shortcut_and_full_source_button(_app):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtTest import QTest
+
+    panel = _panel()
+    scene = _crossing_scene()
+    panel.set_scene(scene)
+    panel.show()
+    panel.activateWindow()
+    panel._text.setFocus()
+    _app.processEvents()
+    clipboard = _app.clipboard()
+    source = panel._text.toPlainText()
+    cursor = panel._text.textCursor()
+    cursor.setPosition(0)
+    cursor.setPosition(12, QTextCursor.KeepAnchor)
+    panel._text.setTextCursor(cursor)
+    QTest.keyClick(panel._text, Qt.Key_C, Qt.ControlModifier | Qt.AltModifier)
+    assert clipboard.text() == source[:12]
+
+    panel._copy_button.click()
+    assert clipboard.text() == source
+    assert panel._text.textCursor().hasSelection()
+
+    cursor.clearSelection()
+    panel._text.setTextCursor(cursor)
+    scene.place_component("R", (3, 4))
+    QTest.keyClick(panel._text, Qt.Key_C, Qt.ControlModifier | Qt.AltModifier)
+    assert clipboard.text() == panel._text.toPlainText()
+    assert "to[R, l=$R_1$]" in clipboard.text()
+    panel.close()
+
+
 def test_source_panel_shows_line_hops_when_doc_on(_app):
     """With the document's line-hops on (the default), the displayed source contains
     the `jump crossing` node — matching the compiled .tex."""

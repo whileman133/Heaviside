@@ -28,6 +28,7 @@ from __future__ import annotations
 import math
 import re
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -58,6 +59,8 @@ from app.canvas.style import (
     SVG_PT_PER_GU,
 )
 from app.canvas.svgsym import (
+    body_fill_index_for_paths,
+    scale_paths,
     PX_PER_PT,
     SymbolPath,
     body_fill_index,
@@ -65,10 +68,12 @@ from app.canvas.svgsym import (
     effective_color,
     is_thick,
     resistor_paths,
+    passive_paths,
+    geometry_paths,
     seven_segment_paths,
     symbol_paths,
 )
-from app.components import resistors
+from app.components import controls, resistors
 from app.components.model import (
     LABEL_DIRECTIONS,
     RECT_TEXT_PADDING_PT,
@@ -81,8 +86,9 @@ from app.components.model import (
 )
 from app.components.registry import REGISTRY
 from app.components.shapes import symbol_style
-from app.components.style import parse_tikz_rgb_color
+from app.components.style import dash_lengths, option_values, parse_tikz_rgb_color, quantity_label, rectangle_lines, shortstack_lines, stacked_lines
 from app.schematic.model import HOP_ARC_RADIUS_GU, HOP_HALF_GU
+from app.ui.math_edit import pair_text_cursor
 
 if TYPE_CHECKING:
     from app.components.model import BipoleComponent, Component, DrawingComponent, TextNodeComponent
@@ -136,10 +142,6 @@ def _stroke_px(stroke_width_pt: float, lw_scale: float = 1.0) -> float:
 _HOP_KAPPA: float = 4.0 / 3.0
 
 
-def _manhattan(a: QPointF, b: QPointF) -> float:
-    return abs(a.x() - b.x()) + abs(a.y() - b.y())
-
-
 def _append_hop_bump(
     path: QPainterPath,
     center: QPointF,
@@ -163,52 +165,70 @@ def _append_hop_bump(
     path.cubicTo(c1, c2, p3)
 
 
-def _polyline_with_hops(pts: list[QPointF], hops: list) -> QPainterPath:
+def _hop_normal(orientation: str) -> QPointF:
+    diagonal = math.sqrt(0.5)
+    return {"h": QPointF(0, -1), "v": QPointF(-1, 0),
+            "d": QPointF(diagonal, -diagonal), "u": QPointF(-diagonal, -diagonal)}[orientation]
+
+
+def _gap_axis(hop) -> QPointF:
+    normal = _hop_normal(hop.orientation)
+    if not hop.oblique:
+        return normal
+    crossed = _hop_normal(hop.crossed_orientation)
+    axis = QPointF(-crossed.y(), crossed.x())
+    return axis if QPointF.dotProduct(axis, normal) > 0 else -axis
+
+
+def _polyline_with_hops(pts: list[QPointF], hops: list, gaps=()) -> QPainterPath:
     """A polyline through *pts* (px) with a semicircular bump at each hop.
 
     *hops* is a list of objects carrying a ``.point`` (GU). Each is matched to
-    the segment it lies on by coordinate (orientation derived from the segment),
+    the segment it lies on by coordinate,
     so hops that don't fall on the polyline are ignored — letting callers feed
     committed *or* live-preview geometry with the same hop list. Bumps bulge up
     over a horizontal segment and left over a vertical one, matching the
-    CircuiTikZ ``jump crossing`` (rotated 90° for a vertical hopper). Shared by
+    CircuiTikZ ``jump crossing``. Diagonal bumps follow the rotated normal. Shared by
     :class:`WireItem` and :class:`WirePreviewItem`.
     """
     path = QPainterPath()
     if not pts:
         return path
     path.moveTo(pts[0])
+    decorations = {QPointF(h.point[0] * GRID_PX, h.point[1] * GRID_PX).toTuple(): (h, False) for h in hops}
+    decorations.update({(h.point[0] * GRID_PX, h.point[1] * GRID_PX): (h, True) for h in gaps})
     for i in range(len(pts) - 1):
         a, b = pts[i], pts[i + 1]
-        horizontal = abs(a.y() - b.y()) < 1e-6
-        seg = []
-        for hop in hops:
-            hx, hy = hop.point[0] * GRID_PX, hop.point[1] * GRID_PX
-            if horizontal:
-                if abs(hy - a.y()) < 1e-6 and min(a.x(), b.x()) < hx < max(a.x(), b.x()):
-                    seg.append(QPointF(hx, hy))
-            else:
-                if abs(hx - a.x()) < 1e-6 and min(a.y(), b.y()) < hy < max(a.y(), b.y()):
-                    seg.append(QPointF(hx, hy))
-        if not seg:
-            path.lineTo(b)
+        length = math.hypot(b.x() - a.x(), b.y() - a.y())
+        if not length:
             continue
-        if horizontal:
-            along = QPointF(1.0 if b.x() >= a.x() else -1.0, 0.0)
-            bulge = QPointF(0.0, -1.0)                     # bump upward
-            seg.sort(key=lambda p: p.x() * along.x())
-        else:
-            along = QPointF(0.0, 1.0 if b.y() >= a.y() else -1.0)
-            bulge = QPointF(-1.0, 0.0)                     # bump left (matches
-            #                          a CircuiTikZ jump crossing rotated 90°)
-            seg.sort(key=lambda p: p.y() * along.y())
+        along = (b - a) / length
+        seg = []
+        for hx, hy in decorations:
+            center = QPointF(hx, hy)
+            delta = center - a
+            distance = QPointF.dotProduct(delta, along)
+            if (0 < distance < length and
+                    abs(delta.x() * along.y() - delta.y() * along.x()) < 1e-4):
+                seg.append(center)
+        seg.sort(key=lambda p: QPointF.dotProduct(p - a, along))
         # Clamp each bump's radius so it never overruns a neighbour/endpoint.
         stops = [a] + seg + [b]
         for k, c in enumerate(seg):
             prev, nxt = stops[k], stops[k + 2]
-            gap = min(_manhattan(prev, c), _manhattan(c, nxt))
-            r = min(HOP_R, 0.45 * gap)
-            _append_hop_bump(path, c, along, bulge, r)
+            gap = min(QPointF.dotProduct(c - prev, along), QPointF.dotProduct(nxt - c, along))
+            hop, crossed = decorations[c.toTuple()]
+            half = min(hop.half_width * GRID_PX, 0.95 * gap)
+            if crossed:
+                start, end = ((0.5, 0.3) if hop.mode == "jump" else (0.1, -0.1))
+                cross_axis = _gap_axis(hop)
+                before, after = c + cross_axis * (half * start), c + cross_axis * (half * end)
+                if along.x() * cross_axis.x() + along.y() * cross_axis.y() > 0:
+                    before, after = after, before
+                path.lineTo(before)
+                path.moveTo(after)
+            elif hop.mode == "jump":
+                _append_hop_bump(path, c, along, _hop_normal(hop.orientation), 0.4 * half)
         path.lineTo(b)
     return path
 
@@ -419,6 +439,8 @@ class LabelTextItem(QGraphicsTextItem):
         super().focusOutEvent(event)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
+        if pair_text_cursor(self, event.text()):
+            return
         if event.key() in (Qt.Key_Return, Qt.Key_Enter):
             # Shift+Return inserts a newline (one option per line); plain Return
             # commits.
@@ -601,6 +623,7 @@ class _SlotLabel(QGraphicsItem):
         self._inv = QTransform()              # screen-rel -> parent-local
         self._centered = False                # centre on the axis vs. beside it
         self._label_anchor: tuple[float, float] | None = None
+        self._slot_color = ""
         self._text_shift: tuple[float, float, float] | None = None
         self._opaque_bg = True                # opaque backdrop behind a centred label
 
@@ -662,7 +685,16 @@ class _SlotLabel(QGraphicsItem):
                     self._reposition()
                     self.update()
 
-                render_async(fragment, _done)
+                from app.preview import mathrender
+                if (lines := shortstack_lines(fragment)) and mathrender._active_engine() == "ziamath":
+                    mathrender.render_lines_async(lines, "center", _done)
+                elif fragment.startswith(r"\begin{tabular}") and mathrender._active_engine() == "ziamath":
+                    align = fragment.split("@{}")[1]
+                    content = fragment.split("@{}}", 1)[1].split(r"\end{tabular}")[0]
+                    mathrender.render_lines_async(content.split(r"\\{}"),
+                                                  {"l": "left", "c": "center", "r": "right"}[align], _done)
+                else:
+                    render_async(fragment, _done)
         self._reposition()
         self.update()
 
@@ -684,8 +716,10 @@ class _SlotLabel(QGraphicsItem):
                 self._center_rel + QPointF(kw * w, -(kh * height + kd * depth))))
             return
         u = self._dir
-        # The upright label's half-extent along the offset direction.
-        label_half = abs(u.x()) * w / 2.0 + abs(u.y()) * h / 2.0
+        # Project the offset onto the label's own axes, including diagonal text.
+        screen = self.transform() * self.parentItem().transform()
+        local = screen.inverted()[0].map(u)
+        label_half = abs(local.x()) * w / 2.0 + abs(local.y()) * h / 2.0
         # Centred labels sit on the axis (no half-extent clearance); otherwise
         # clear the body/centre by the label's half-extent plus the base gap.
         dist = self._step if self._centered else self._base_dist + label_half + self._step
@@ -693,7 +727,7 @@ class _SlotLabel(QGraphicsItem):
         cx = self._center_rel.x() + u.x() * dist
         cy = self._center_rel.y() + u.y() * dist
         # Anchor (baseline-left of the upright text) = centre - (w/2, midY).
-        anchor = QPointF(cx - w / 2.0, cy - r.center().y() * s)
+        anchor = QPointF(cx, cy) - screen.map(r.center() * s)
         self.setPos(self._inv.map(anchor))
 
     def _scaled_rect(self) -> QRectF:
@@ -725,7 +759,10 @@ class _SlotLabel(QGraphicsItem):
             return
         parent = self.parentItem()
         color = parent._label_color() if hasattr(parent, "_label_color") else QColor(style.COLOR_NORMAL)
-        if self is getattr(parent, "_node_text_item", None) and not parent.component.label_color:
+        if self._slot_color:
+            color = _resolve_tikz_color(self._slot_color)
+        if (self is getattr(parent, "_node_text_item", None) and not parent.component.label_color
+                and parent.component.kind != "arc"):
             color = parent._symbol_ink()
         painter.setRenderHint(QPainter.Antialiasing, True)
         # Axis-centred labels (e.g. the voltage annotation) sit on top of the
@@ -771,6 +808,8 @@ class _AnnotationDecoration(QGraphicsItem):
     def __init__(self, parent: "ComponentItem") -> None:
         super().__init__(parent)
         self.setAcceptedMouseButtons(Qt.NoButton)
+        self._voltage_options = {}
+        self._body_half = 0
         self._mode = ""                  # "" | "v_american" | "v_european" | "current"
         self._axis = QPointF(1.0, 0.0)   # unit vector, first→second pin (screen)
         self._side = QPointF(0.0, -1.0)  # unit vector toward the annotation side
@@ -810,6 +849,8 @@ class _AnnotationDecoration(QGraphicsItem):
         self._reversed = reversed
         self._centered = centered
         self._at_entry = at_entry
+        self._arrow_scale = 1.0
+        self._along = None
         self.setTransform(inv)
         self.setPos(inv.map(center_rel))
         self.setVisible(bool(mode))
@@ -846,6 +887,38 @@ class _AnnotationDecoration(QGraphicsItem):
         head_path.lineTo(right)
         head_path.closeSubpath()
         painter.fillPath(head_path, QBrush(color))
+
+    def _draw_sign(self, painter, pos, sign):
+        options = self._voltage_options
+        glyph = options.get("voltage/american " + sign)
+        font = options.get("voltage/american font", "")
+        if glyph is None and not font:
+            (self._draw_plus if sign == "plus" else self._draw_minus)(painter, pos)
+            return
+        if glyph is None:
+            glyph = "$+$" if sign == "plus" else "$-$"
+        if glyph == "{}":
+            return
+        fragment = "{" + font + " " + glyph + "}"
+        if not hasattr(self, "_signs"):
+            self._signs = {}
+        if fragment not in self._signs:
+            from app.preview.mathrender import render_async
+            self._signs[fragment] = None
+
+            def done(path):
+                if isValid(self):
+                    self._signs[fragment] = path
+                    self.update()
+
+            render_async(fragment, done)
+        if path := self._signs[fragment]:
+            painter.save()
+            painter.translate(pos)
+            painter.scale(_VEC_SCALE, _VEC_SCALE)
+            painter.translate(-path.boundingRect().center())
+            painter.fillPath(path, painter.pen().color())
+            painter.restore()
 
     def _draw_curved_arrow(self, painter: QPainter, color: QColor, head_color: QColor,
                            tail: QPointF, head: QPointF, ctrl: QPointF) -> None:
@@ -886,33 +959,49 @@ class _AnnotationDecoration(QGraphicsItem):
             pen.setCapStyle(Qt.RoundCap)
             painter.setPen(pen)
             d = _SIGN_INSET * L
+            if "voltage/distance from node" in self._voltage_options:
+                fraction = controls.numeric(self._voltage_options, "voltage/distance from node", 0.5)
+                d = L - (L - min(L, self._body_half)) * fraction
             first = QPointF(-a.x() * d + off.x(), -a.y() * d + off.y())   # first pin
             second = QPointF(a.x() * d + off.x(), a.y() * d + off.y())    # second pin
             # Default polarity: + at the first pin, − at the second. `v<` (reversed)
             # swaps them, matching CircuiTikZ.
-            if self._reversed:
-                self._draw_minus(painter, first)
-                self._draw_plus(painter, second)
-            else:
-                self._draw_plus(painter, first)
-                self._draw_minus(painter, second)
-        elif self._mode == "v_european":
+            self._draw_sign(painter, second if self._reversed else first, "plus")
+            self._draw_sign(painter, first if self._reversed else second, "minus")
+        elif self._mode in ("v_european", "v_straight"):
             # CircuiTikZ draws the european voltage as a curved arc bowing toward
             # the label side, the arrowhead at the head end (toward the − terminal;
             # `v<` reverses it). The endpoints sit near the body and the arc bows
             # out to the decoration's perpendicular depth (`self._perp`) at the
             # middle.
             span = _ARROW_SPAN * L
+            if "voltage/distance from node" in self._voltage_options:
+                fraction = controls.numeric(self._voltage_options, "voltage/distance from node", 0.5)
+                span = L - (L - min(L, self._body_half)) * fraction
             perp_end = self._perp * 0.4                 # endpoints near the body
             end_off = QPointF(s.x() * perp_end, s.y() * perp_end)
-            ctrl_perp = 2.0 * self._perp - perp_end     # quad midpoint -> self._perp
+            bump_a = controls.numeric(self._voltage_options, "voltage/bump a", 1.2)
+            bump_b = controls.numeric(self._voltage_options, "voltage/bump b", 1.5)
+            ctrl_perp = (2.0 * self._perp - perp_end) * bump_a / 1.2 * bump_b / 1.5     # quad midpoint -> self._perp
             ctrl = QPointF(s.x() * ctrl_perp, s.y() * ctrl_perp)
             p_first = QPointF(-a.x() * span + end_off.x(), -a.y() * span + end_off.y())
             p_second = QPointF(a.x() * span + end_off.x(), a.y() * span + end_off.y())
+            if self._mode == "v_straight":
+                p_first, p_second = off - a * span, off + a * span
+                ctrl = off
             if self._reversed:
                 self._draw_curved_arrow(painter, color, head_color, p_second, p_first, ctrl)
             else:
                 self._draw_curved_arrow(painter, color, head_color, p_first, p_second, ctrl)
+        elif self._mode == "flow":
+            sign = -1 if self._reversed else 1
+            length = 0.7 * GRID_PX
+            tip = off + a * (sign * length / 2)
+            painter.setPen(_pen(head_color.name(), _ARROW_STROKE))
+            painter.drawLine(off - a * (sign * length / 2), tip)
+            self._draw_arrowhead(painter, head_color, tip, sign * a.x(), sign * a.y(),
+                                 length=_ARROW_HEAD * self._arrow_scale,
+                                 width=_ARROW_HEAD_W * self._arrow_scale)
         elif self._mode == "current":
             # A bare arrowhead on the wire (no shaft, so it never overlaps the
             # body). Default: near the exit lead, pointing toward the second pin.
@@ -923,7 +1012,9 @@ class _AnnotationDecoration(QGraphicsItem):
             # way it points: an inward-pointing head (toward the body) has its tip
             # one head-length in from the outward tip position.
             sign = -1.0 if self._reversed else 1.0
-            if self._centered:
+            if self._along is not None:
+                along = self._along + sign * _CUR_ARROW_HEAD * self._arrow_scale / 2
+            elif self._centered:
                 along = sign * _CUR_ARROW_HEAD / 2.0
             else:
                 outward = -1.0 if self._at_entry else 1.0
@@ -932,7 +1023,7 @@ class _AnnotationDecoration(QGraphicsItem):
                     along -= outward * _CUR_ARROW_HEAD
             tip = QPointF(a.x() * along + off.x(), a.y() * along + off.y())
             self._draw_arrowhead(painter, head_color, tip, sign * a.x(), sign * a.y(),
-                                 length=_CUR_ARROW_HEAD, width=_CUR_ARROW_HEAD_W)
+                                 length=_CUR_ARROW_HEAD * self._arrow_scale, width=_CUR_ARROW_HEAD_W * self._arrow_scale)
 
 
 # ---------------------------------------------------------------------------
@@ -1026,10 +1117,27 @@ class ComponentItem(QGraphicsItem):
 
     def _instance_bbox(self) -> tuple:
         from app.components import library
+        if self._component.native:
+            bbox = self._component.native.bbox
+            if self._component.invert and library.supports_invert(self._component):
+                x0, y0, x1, y1 = bbox
+                span = self._defn.default_span[0]
+                return span - x1, y0, span - x0, y1
+            return bbox
         nd = (library.seven_segment_record(self._component) or library.accessory_record(self._component)
               or library.param_n_data(self._component))
         bbox = tuple(nd["bbox"]) if nd else self._defn.bbox
+        fixed = library.convention_kind(self._component.kind, self._document_symbol_style())
+        if fixed != self._component.kind:
+            from dataclasses import replace
+            actual = replace(self._component, kind=fixed)
+            data = library.param_n_data(actual) or library.load_library()[fixed]
+            bbox = tuple(data["bbox"])
         sx, sy, _ = resistors.body_transform(self._component)
+        if self._component.kind in controls.CAPACITORS | controls.INDUCTORS:
+            sx, sy, _ = controls.dimensions(self._component, self._document_symbol_style().get("inductors", "american"))
+        if self._component.kind not in controls.CAPACITORS | controls.INDUCTORS | resistors.KINDS:
+            sx = sy = controls.class_scale(self._component)
         if (sx, sy) != (1.0, 1.0):
             x0, y0, x1, y1 = bbox
             center = self._defn.default_span[0] / 2
@@ -1052,11 +1160,13 @@ class ComponentItem(QGraphicsItem):
         the lead's midpoint leaves no gap). Paths at/above ``0.9·lead_w`` are leads and
         are left unscaled; narrower paths (triangle, bar, arrows) scale by ``ratio``."""
         from app.components import library
-        if not library.is_diode(self._component.kind):
+        if self._component.native or not library.is_diode(self._component.kind):
             return None
         sc = self.scene()
         sch = getattr(sc, "schematic", None) if sc is not None else None
         doc = getattr(sch, "diode_scale", None)
+        if doc is not None:
+            doc = controls.numeric(self._document_symbol_style(), "diodes/scale", doc)
         if doc is None:
             return None
         ratio = float(doc) / library.DIODE_SYMBOL_SCALE
@@ -1113,6 +1223,8 @@ class ComponentItem(QGraphicsItem):
             rect = br if rect is None else rect.united(br)
         if rect is None or rect.isEmpty():
             return (0.0, 0.0)
+        scale = controls.class_scale(self._component)
+        rect = QTransform().scale(scale, scale).mapRect(rect)
         # Place the near edge of the symbol on the point (the opposite of the side).
         if side == "left":            # node sits left → its right (east) edge at point
             return (-rect.right(), 0.0)
@@ -1134,7 +1246,7 @@ class ComponentItem(QGraphicsItem):
             return override
         sc = self.scene()
         sch = getattr(sc, "schematic", None) if sc is not None else None
-        return getattr(sch, "symbol_style", None) or {}
+        return controls.effective_style(getattr(sch, "symbol_style", None) or {})
 
     def _geometry_kind(self) -> str:
         """Geometry key for this instance: kind + parametric suffix + variant suffix,
@@ -1147,14 +1259,29 @@ class ComponentItem(QGraphicsItem):
             key = f"bare7seg:display:{dot}:{box}"
             if symbol_paths(key):
                 return key
-        base = c.kind + library.param_geometry_suffix(c) + library.variant_geometry_suffix(
-            c.kind, c.variants)
+        fixed = library.convention_kind(c.kind, self._document_symbol_style())
+        base = fixed + library.param_geometry_suffix(c) + library.variant_geometry_suffix(
+            c.kind, library.effective_variants(c))
         axis = library.style_axis(c.kind)
         if axis:
             value = library.style_value(axis, self._document_symbol_style())
             if value != library.STYLE_DEFAULT.get(axis) and symbol_paths(f"{base}:{value}"):
                 return f"{base}:{value}"
         return base
+
+    def _multiwire_paths(self, paths):
+        values = option_values(self._component.options)
+        if "bipoles/multiwire/spacing" not in values or len(paths) < 2:
+            return paths
+        spacing = controls.numeric(values, "bipoles/multiwire/spacing", 0.05) * GRID_PX * 1.4
+        count = controls.MULTIWIRES.index(self._component.kind) + 1
+        slash = QPainterPath()
+        for i in range(count):
+            slash.moveTo(GRID_PX * 0.86 + i * spacing, GRID_PX * 0.28)
+            slash.lineTo(GRID_PX + i * spacing, -GRID_PX * 0.28)
+        slash.moveTo(GRID_PX * 0.86, 0)
+        slash.lineTo(GRID_PX * 1.14, 0)
+        return paths[:1] + (replace(paths[1], path=slash),) + paths[2:]
 
     def _paths_with_gate_inputs(self, paths: tuple[SymbolPath, ...]) -> tuple[SymbolPath, ...]:
         data = _library.param_n_data(self._component)
@@ -1218,8 +1345,10 @@ class ComponentItem(QGraphicsItem):
         return options_to_editable(options)
 
     def _options_from_editable(self, text: str) -> str:
+        from app.components import passives
         from app.preview.mathrender import editable_to_options
-        return editable_to_options(text)
+
+        return passives.expand_annotation(self._component.kind, editable_to_options(text))
 
     def _editor_center_pos(self) -> QPointF:
         """Local pos that centres the in-place editor over the component body."""
@@ -1279,7 +1408,7 @@ class ComponentItem(QGraphicsItem):
         ``_layout_slots`` (its arrow is drawn even for `open`), so it never reaches
         here."""
         if key.startswith("v"):
-            return "v_european" if v_style == "european" else "v_american"
+            return "v_european" if v_style in ("european", "curved", "straight") else "v_american"
         return ""
 
     def _layout_slots(self) -> None:
@@ -1304,6 +1433,10 @@ class ComponentItem(QGraphicsItem):
             slots = []
         else:
             slots = slot_fragments(self._component.options)
+            if self._component.kind in controls.MULTIWIRES:
+                count = option_values(self._component.options).get(self._component.kind)
+                if count and not any(key.startswith("l") for key, _ in slots):
+                    slots.append(("l", count))
         while len(self._slot_items) < len(slots):
             self._slot_items.append(_SlotLabel(self))
         while len(self._decoration_items) < len(slots):
@@ -1313,6 +1446,16 @@ class ComponentItem(QGraphicsItem):
         counter = self._label_counter_transform()
         centered = self._labels_centered_on_axis()
         v_style, i_style = self._doc_styles()
+        options = {**(self._component.document_style or {}), **option_values(self._component.options)}
+        v_style = options.get("voltage", v_style)
+        def number(name, default):
+            try:
+                value = float(options.get(name, default))
+                return value if math.isfinite(value) else default
+            except ValueError:
+                return default
+
+        arrow_scale = 16 / max(1, number("current arrow scale", 16))
         # Per-direction running "outer edge" so stacked labels never overlap: a
         # slot clears the body, but is always pushed out far enough to clear any
         # sibling already placed on the same side (so two `above` labels stack
@@ -1329,10 +1472,49 @@ class ComponentItem(QGraphicsItem):
                 continue
 
             key, latex = slots[idx]
+            family = _slot_family(key)
+            styling = controls.slot_style(options, family)
+            item._slot_color = styling.get("text", styling.get("color", ""))
+            if key.startswith(("l2", "a2")) and (lines := stacked_lines(latex)):
+                align = options.get(key[:2] + " halign", "l" if family == "l" else "r")
+                if align not in ("l", "c", "r"):
+                    align = "l"
+                latex = rf"\begin{{tabular}}{{@{{}}{align}@{{}}}}{lines[0]}\\{{}}{lines[1]}\end{{tabular}}"
+            else:
+                latex = quantity_label(latex)
+            if family in "vif" and family + " label" in options:
+                latex = options[family + " label"]
+                if latex == "{}":
+                    latex = ""
+            if latex and styling.get("font"):
+                latex = "{" + styling["font"] + " " + latex + "}"
             direction = self._slot_direction(key, geom)
             item.setTransform(counter)
 
-            if _slot_family(key) == "i":
+            if family == "f":
+                axis = geom["axis_unit"]
+                half = geom["half_len"]
+                before = len(key) > 2 and key[1] in "<>"
+                body = min(half, self._body_half_width())
+                if self._component.kind == "short":
+                    start, end = -half, half
+                elif before:
+                    start, end = -half, -body
+                else:
+                    start, end = body, half
+                along = start + (end - start) * number("flow/distance", 0.5)
+                center = geom["center_rel"] + axis * along
+                offset = number("flow/offset", 0.2) * 1.4 * GRID_PX
+                item.configure(latex, direction, center, offset + _LABEL_GAP + _ARROW_HEAD_W / 2,
+                               0, geom["inv"])
+                item.setVisible(bool(latex))
+                dec.configure("" if "no f symbols" in options else "flow", axis, half,
+                              direction, offset, center, geom["inv"],
+                              reversed=slot_reversed(key), at_entry=before)
+                dec._arrow_scale = arrow_scale
+                continue
+
+            if family == "i":
                 # CircuiTikZ draws `i=` as an arrowhead on the wire, with the label
                 # centred over that head. The head sits on the thin lead (perp
                 # offset 0), so the label clears the ARROWHEAD, not the component
@@ -1342,56 +1524,138 @@ class ComponentItem(QGraphicsItem):
                 # `open` annotation it stays on the midpoint and only flips
                 # direction (label always above the head).
                 at_entry, rev = current_arrow_placement(
-                    key, self._component.kind in _VOLTAGE_SOURCE_KINDS)
+                    key, self._component.kind in _VOLTAGE_SOURCE_KINDS and options.get("bipole/override source vif") != "true")
                 sign = -1.0 if at_entry else 1.0
                 axis = geom["axis_unit"]
                 # Bodyless parts (short/open) centre the arrow on the midpoint;
                 # a component with a body rides the entry/exit lead.
                 cur_centered = self._component.kind in _CURRENT_CENTERED_KINDS
                 along = 0.0 if cur_centered else sign * _CUR_ARROW_TIP * geom["half_len"]
+                if "current/distance" in options and not cur_centered:
+                    fraction = number("current/distance", 0.5)
+                    body = min(geom["half_len"], self._body_half_width())
+                    along = (-geom["half_len"] + (geom["half_len"] - body) * fraction
+                             if at_entry else body + (geom["half_len"] - body) * fraction)
                 cur_center = QPointF(geom["center_rel"].x() + axis.x() * along,
                                      geom["center_rel"].y() + axis.y() * along)
                 item.configure(latex, direction, cur_center,
                                _CUR_ARROW_HEAD_W / 2.0 + _LABEL_GAP, 0.0,
                                geom["inv"], False)
-                item.setVisible(True)
-                dec.configure("current", geom["axis_unit"], geom["half_len"],
+                item.setVisible(bool(latex))
+                dec.configure("" if "no i symbols" in options else "current", geom["axis_unit"], geom["half_len"],
                               direction, 0.0, geom["center_rel"], geom["inv"],
                               reversed=rev, centered=cur_centered,
                               at_entry=at_entry)
+                dec._arrow_scale = arrow_scale
+                if "current/distance" in options:
+                    dec._along = along
                 continue
 
             mode = self._decoration_mode(key, centered, v_style, i_style)
+            if family == "v" and "no v symbols" in options:
+                mode = ""
+            elif mode and v_style == "straight":
+                mode = "v_straight"
 
             dk = (round(direction.x(), 3), round(direction.y(), 3))
             preferred = 0.0 if centered else geom["perp_thickness"] + _LABEL_GAP
             base = max(preferred, outer_edge.get(dk, 0.0))
             # A european voltage arrow reserves a perpendicular band between the
             # body and its text; american ± signs sit at the terminals (no band).
-            band = _DEC_BAND if mode == "v_european" else 0.0
+            if family in "la":
+                distance = options.get("label distance" if family == "l" else "annotation distance", "0")
+                if distance.endswith("pt"):
+                    try:
+                        base += float(distance[:-2]) * PX_PER_PT
+                    except ValueError:
+                        pass
+                align = options.get("label/align", "smart")
+                axis = geom["axis_unit"]
+                if align == "rotate" or (align == "smart" and abs(axis.x() * axis.y()) > 0.3):
+                    angle = math.degrees(math.atan2(axis.y(), axis.x()))
+                    item.setTransform(QTransform(counter).rotate((angle + 90) % 180 - 90))
+            band = _DEC_BAND if mode in ("v_european", "v_straight") else 0.0
+            if mode:
+                distance_key = "voltage/" + ("american" if mode == "v_american" else
+                                              "straight" if mode == "v_straight" else "european") + " label distance"
+                band += (number(distance_key, 1.4) - 1.4) * 0.2 * GRID_PX
             label_base = base + band
             outer_edge[dk] = label_base + _LABEL_LINE_H
             # A european voltage label sits *beside* its curved arrow, even on the
             # otherwise axis-centred `open` annotation (where an american label
             # stays centred on the line between the ± signs).
-            label_centered = centered and mode != "v_european"
+            label_centered = centered and mode not in ("v_european", "v_straight")
+            if family == "v" and options.get("open voltage position") == "legacy":
+                label_centered = False
+                label_base = max(label_base, _LABEL_GAP)
             item.configure(latex, direction, geom["center_rel"],
                            label_base, 0.0, geom["inv"], label_centered)
-            item.setVisible(True)
+            item.setVisible(bool(latex))
             if mode == "v_american":
                 # `open` has no body, so the ± signs sit just off the line (at its
                 # terminals); a real component clears its body's perpendicular edge.
                 perp = (_SIGN_OFFSET if centered
                         else geom["perp_thickness"] + _SIGN_OFFSET)
-            elif mode == "v_european":
+            elif mode in ("v_european", "v_straight"):
                 perp = base + band / 2.0
+            if mode:
+                shift = number("voltage shift", 0)
+                if self._component.kind in _VOLTAGE_SOURCE_KINDS:
+                    shift *= number("voltage shift sources adjust", 0.5)
+                perp += (shift + number("voltage/distance from line", 0.08) - 0.08) * 1.4 * GRID_PX
+                if v_style == "raised":
+                    perp += 0.15 * GRID_PX
             else:
                 perp = 0.0
             dec.configure(mode, geom["axis_unit"], geom["half_len"],
                           direction, perp, geom["center_rel"], geom["inv"],
-                          reversed=slot_reversed(key))
+                          reversed=controls.voltage_reversed(key, self._component.kind, options,
+                                                             self._component.kind in _VOLTAGE_SOURCE_KINDS))
+            dec._voltage_options = options
+            dec._body_half = self._body_half_width()
 
+        self._layout_notes(geom, counter, slots)
         self._layout_node_text(geom, counter)
+
+    def _layout_notes(self, geom, counter, slots):
+        if not hasattr(self, "_note_items"):
+            self._note_items = []
+        notes = list(controls.anchor_annotations(self._component.options)) if slots else []
+        if self._component.kind in controls.INDUCTORS and not self._ghost:
+            if mutual := option_values(self._component.options).get("hv mutual"):
+                notes.append(("", "mutual", mutual))
+        while len(self._note_items) < len(notes):
+            self._note_items.append(_SlotLabel(self))
+        for item in self._note_items:
+            item.hide()
+        for item, (key, target, text) in zip(self._note_items, notes):
+            if target == "mutual":
+                item.setTransform(counter)
+                item.configure(text, geom["right"], geom["center_rel"], geom["perp_thickness"] + _LABEL_GAP,
+                               0, geom["inv"])
+                item.show()
+                continue
+            index = next((i for i, (slot, _) in enumerate(slots) if slot.startswith(key)), None)
+            if index is None:
+                continue
+            label = self._slot_items[index]
+            dec = self._decoration_items[index]
+            position = label._center_rel + label._dir * (label._base_dist + _LABEL_LINE_H)
+            if target[0].isupper() and target != "Vlab":
+                pos = self.transform().map(dec.pos())
+                position = pos + dec._side * dec._perp
+                if key == "i":
+                    along = dec._along if dec._along is not None else (
+                        0 if dec._centered else (-1 if dec._at_entry else 1) * _CUR_ARROW_TIP * dec._half_len)
+                    position += dec._axis * along
+                if target.endswith(("from", "to")):
+                    sign = -1 if target.endswith("from") else 1
+                    if dec._reversed:
+                        sign *= -1
+                    position += dec._axis * (sign * (dec._half_len * _ARROW_SPAN if key == "v" else 0.25 * GRID_PX))
+            item.setTransform(counter)
+            item.configure(text, QPointF(0, -1), position, _LABEL_GAP, 0, geom["inv"])
+            item.show()
 
     def _node_text_anchor_rel(self) -> QPointF:
         """The node's measured CircuiTikZ text anchor in screen-relative pixels
@@ -1400,9 +1664,13 @@ class ComponentItem(QGraphicsItem):
         if self._node_text_fraction() is None and self._defn.inline_text is not None:
             tx, ty = self._defn.inline_text[:2]
         comp = self._component
+        if comp.native and comp.native.text_anchor is not None:
+            tx, ty = comp.native.text_anchor
         if comp.kind in POSITIONABLE_LABEL_KINDS and comp.label_position != "center":
             positions = _library.load_library()[comp.kind].get("label_positions", {})
             tx, ty = positions.get(comp.label_position, (tx, ty))
+        scale = controls.class_scale(comp)
+        tx, ty = tx * scale, ty * scale
         if comp.kind in POSITIONABLE_LABEL_KINDS:
             gx, gy = label_gap_offset(comp.label_position, comp.label_gap)
             tx, ty = tx + gx, ty + gy
@@ -1417,6 +1685,14 @@ class ComponentItem(QGraphicsItem):
         never set node_text, so their label stays hidden."""
         editing = self._node_text_editor.is_editing
         text = "" if (self._ghost or editing) else (self._component.node_text or "")
+        if self._component.kind == "twoport" and not self._ghost:
+            text = option_values(self._component.options).get("t", "")
+            self._node_text_item.setTransform(counter)
+            self._node_text_item.configure(
+                text, QPointF(1, 0), geom["center_rel"], 0, 0, geom["inv"], centered=True,
+            )
+            self._node_text_item.setVisible(bool(text))
+            return
         self._node_text_item.setTransform(counter)
         fraction = self._node_text_fraction()
         if fraction is None:
@@ -1434,6 +1710,17 @@ class ComponentItem(QGraphicsItem):
                 0.0, 0.0, geom["inv"], centered=True, label_anchor=fraction,
             )
         self._node_text_item.setVisible(bool(text))
+
+    def _body_half_width(self) -> float:
+        comp = self._component
+        if comp.kind in resistors.KINDS:
+            return 0.56 * GRID_PX * resistors.body_transform(comp)[0]
+        if comp.kind in controls.CAPACITORS | controls.INDUCTORS:
+            style = self._document_symbol_style().get("inductors", "american")
+            sx, _, _ = controls.dimensions(comp, style)
+            width = 0.2 if comp.kind in controls.CAPACITORS else 0.6 if style == "cute" else 0.8
+            return width * 0.7 * GRID_PX * sx
+        return self._defn.default_span[0] * GRID_PX / 4
 
     def _slot_direction(self, key: str, geom: dict) -> QPointF:
         """Screen-space offset direction for a slot, relative to the lead axis.
@@ -1456,7 +1743,7 @@ class ComponentItem(QGraphicsItem):
 
         left, right = geom["left"], geom["right"]
         side = slot_side(key)
-        if key == "v" and self._component.kind in _VOLTAGE_SOURCE_KINDS:
+        if key == "v" and self._component.kind in _VOLTAGE_SOURCE_KINDS and option_values(self._component.options).get("bipole/override source vif") != "true":
             side = "above"
         return left if side == "above" else right
 
@@ -1491,8 +1778,7 @@ class ComponentItem(QGraphicsItem):
         """
         t = self.transform()  # rotation + mirror (no translation)
         inv, _ = t.inverted()
-        x0, y0, x1, y1 = (self._instance_bbox() if self._component.kind in resistors.KINDS
-                          else self._defn.bbox)
+        x0, y0, x1, y1 = self._instance_bbox()
 
         # Centre and lead axis from the *actual* terminals (tracks resize).
         p0, p1 = self._lead_terminals_local()
@@ -1789,25 +2075,49 @@ class ComponentItem(QGraphicsItem):
         diode = self._diode_body_scale()    # (ratio, cx, cy, lead_w) or None
         _ls, _lc, _fc = symbol_style(self._component, self._document_symbol_style())
         geometry_kind = self._geometry_kind()
-        plain = symbol_paths(geometry_kind)
-        syms = symbol_paths(geometry_kind, filled=True) if _fc else plain
-        fill_index = body_fill_index(geometry_kind) if _fc and syms is plain else None
-        if self._component.kind in resistors.KINDS:
+        native = self._component.native
+        if native:
+            if getattr(self, "_native_geometry", None) is not native.geometry:
+                self._native_geometry = native.geometry
+                self._native_paths = geometry_paths(native.geometry)
+            plain = self._native_paths
+        else:
+            plain = symbol_paths(geometry_kind)
+        syms = symbol_paths(geometry_kind, filled=True) if _fc and not native else plain
+        fill_index = None
+        if _fc and not any(sym.fill_color == "user" for sym in syms):
+            if native:
+                fill_index = body_fill_index_for_paths(syms)
+            else:
+                fill_index = body_fill_index(geometry_kind)
+        if not native and self._component.kind in resistors.KINDS:
             sx, sy, wiper = resistors.body_transform(self._component)
             zigs = int(resistors.value(self._component, "resistor_zigs"))
             if geometry_kind.endswith(":european") or "european" in self._component.kind:
                 zigs = 3
-            if (sx, sy, wiper, zigs) != (1.0, 1.0, 0.0, 3):
+            stub = resistors.value(self._component, "resistor_stub")
+            internal = resistors.value(self._component, "resistor_internal") / 0.8
+            if (sx, sy, wiper, zigs, stub, internal) != (1.0, 1.0, 0.0, 3, 0.0, 1.0):
                 syms = resistor_paths(
                     geometry_kind, self._defn.default_span[0] * GRID_PX,
-                    sx, sy, wiper * GRID_PX, zigs, filled=bool(_fc),
+                    sx, sy, wiper * GRID_PX, zigs, filled=bool(_fc), stub=stub, internal=internal,
                 )
+        if not native and self._component.kind in controls.CAPACITORS | controls.INDUCTORS:
+            syms = passive_paths(self._component, geometry_kind, syms)
+        if not native and self._component.kind in controls.MULTIWIRES:
+            syms = self._multiwire_paths(syms)
+        class_scale = controls.class_scale(self._component)
+        if (class_scale != 1 and not native
+                and self._component.kind not in controls.CAPACITORS | controls.INDUCTORS | resistors.KINDS):
+            span = self._defn.default_span[0] * GRID_PX if self._defn.resizable else 0
+            syms = scale_paths(syms, class_scale, span)
         fill_path = syms[fill_index] if fill_index is not None else None
         display = seven_segment_display(self._component)
-        if display and geometry_kind.startswith("bare7seg:display:"):
+        if not native and display and geometry_kind.startswith("bare7seg:display:"):
             mode, value, _, _ = display
             syms = seven_segment_paths(geometry_kind, seven_segment_mask(mode, value), filled=bool(_fc))
-        syms = self._paths_with_gate_inputs(syms)
+        if not native:
+            syms = self._paths_with_gate_inputs(syms)
         # A two-port block's inner symbol stays upright like CircuiTikZ's (the box
         # and leads turn with the item; the A/D diagonal, waves, text do not).
         inner = twoport_inner_paths(self._component.kind, [sp.path for sp in syms],
@@ -1829,7 +2139,7 @@ class ComponentItem(QGraphicsItem):
         from app.codegen.circuitikz import is_node_style
 
         base_kind = self._defn.base_kind or self._component.kind
-        path_symbol = not is_node_style(base_kind)
+        path_symbol = not is_node_style(self._component.kind) and not is_node_style(base_kind) and self._defn.mode != "block"
         span = self._defn.default_span[0] * GRID_PX
         inverted = self._component.invert and library.supports_invert(self._component)
         if inverted:
@@ -1838,6 +2148,18 @@ class ComponentItem(QGraphicsItem):
         for _i, sym in enumerate(syms):
             path = upright.get(_i, base[_i])
             pen_w = _stroke_px(sym.stroke_width, lw_scale) / s
+            if not native and is_thick(sym.stroke_width):
+                settings = self._component.document_style
+                cls = controls.class_name(self._component.kind)
+                family = "bipoles" if path_symbol else "quadpoles" if cls == "inductors" else "tripoles"
+                pen_w *= controls.numeric(settings, cls + "/thickness",
+                                          controls.numeric(settings, family + "/thickness", 2)) / 2
+                if _i >= 2 and cls in controls.MODIFIER_CLASSES:
+                    key = cls + "/modifier thickness"
+                    local = option_values(self._component.options)
+                    pen_w *= controls.numeric(local, key, controls.numeric(settings, key, 1))
+            if native and sym.stroke_width > 0:
+                pen_w = sym.stroke_width * PX_PER_PT * lw_scale / s
             if self._component.kind == "bare7seg" and sym.stroke_width > 3:
                 pen_w = sym.stroke_width * PX_PER_PT / s
             bounds = sym.path.boundingRect()
@@ -1853,6 +2175,12 @@ class ComponentItem(QGraphicsItem):
             painter.setPen(Qt.NoPen if display and sym.stroke_color == "none" else pen)
             if _fc and (sym.fill_color == "user" or sym is fill_path):
                 painter.setBrush(QBrush(_resolve_tikz_color(_fc)))
+            elif sym.filled and self._component.kind in controls.POLES:
+                settings = self._component.document_style or {}
+                pole = "open" if self._component.kind.startswith("o") else "full"
+                fill = _resolve_tikz_color(settings["open poles fill"]) if pole == "open" and "open poles fill" in settings else QColor(style.COLOR_BACKGROUND if pole == "open" else _ink)
+                fill.setAlphaF(max(0, min(1, controls.numeric(settings, f"poles/{pole} fill opacity", 1))))
+                painter.setBrush(QBrush(fill))
             elif sym.filled:
                 fill = (style.COLOR_BACKGROUND if sym.fill_bg
                         else effective_color(sym.fill_color, _ink))
@@ -1890,6 +2218,14 @@ class ComponentItem(QGraphicsItem):
             painter.setPen(_pen(color, LINE_W * lw_scale))
             painter.drawLine(QPointF(0.0, 0.0), QPointF(half, 0.0))
             painter.drawLine(QPointF(l0px + half, 0.0), QPointF(lpx, 0.0))
+
+        if dot := controls.winding_dot(self._component):
+            dx, dy = controls.dot_offset(self._component, dot)
+            center = sum(p.x() for p in self._lead_terminals_local()) / 2
+            x, y = center + dx * GRID_PX, dy * GRID_PX
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(color))
+            painter.drawEllipse(QPointF(x, y), 0.056 * GRID_PX, 0.056 * GRID_PX)
 
         # --- transformer polarity dots -----------------------------------
         # A checked dot variant (§5.4) draws a filled circle (CircuiTikZ ``circ``)
@@ -1932,6 +2268,25 @@ class ComponentItem(QGraphicsItem):
                 pin_px = [QPointF(dx * GRID_PX, dy * GRID_PX) for dx, dy in pin_offsets]
             for pt in pin_px:
                 painter.drawEllipse(pt, PIN_R, PIN_R)
+            if path_symbol and len(pin_px) >= 2:
+                for pt, pole in zip(pin_px, controls.poles(self._component.options)):
+                    if pole in controls.POLES and pole != "none":
+                        painter.save()
+                        painter.translate(pt)
+                        settings = self._component.document_style or {}
+                        radius = controls.numeric(settings, "nodes width", 0.04) / 0.04
+                        radius *= controls.numeric(settings, "bipoles/length", 1.4) / 1.4
+                        painter.scale(radius, radius)
+                        for sym in symbol_paths(pole):
+                            painter.setPen(_pen(color, LINE_W))
+                            fill = QColor(style.COLOR_BACKGROUND if sym.fill_bg else color)
+                            if sym.fill_bg and "open poles fill" in settings:
+                                fill = _resolve_tikz_color(settings["open poles fill"])
+                            state = "open" if sym.fill_bg else "full"
+                            fill.setAlphaF(max(0, min(1, controls.numeric(settings, f"poles/{state} fill opacity", 1))))
+                            painter.setBrush(fill if sym.filled else Qt.NoBrush)
+                            painter.drawPath(sym.path)
+                        painter.restore()
 
 
 # ---------------------------------------------------------------------------
@@ -2026,7 +2381,7 @@ class _ResizableTwoTerminalItem(ComponentItem):
             painter.setBrush(self._pin_brush())
             for pt in (QPointF(0.0, 0.0), ep):
                 painter.drawEllipse(pt, PIN_R, PIN_R)
-        if self.isSelected() and not self._ghost:
+        if style.SHOW_EDIT_MARKS and self.isSelected() and not self._ghost:
             painter.setPen(_pen(style.COLOR_SELECTED, 1.0))
             painter.setBrush(QBrush(QColor(style.COLOR_SELECTED)))
             handles = [ep]
@@ -2178,7 +2533,16 @@ class _WireEndLabel(QGraphicsItem):
                     self._reposition()
                     self.update()
 
-                render_async(fragment, _done)
+                from app.preview import mathrender
+                if (lines := shortstack_lines(fragment)) and mathrender._active_engine() == "ziamath":
+                    mathrender.render_lines_async(lines, "center", _done)
+                elif fragment.startswith(r"\begin{tabular}") and mathrender._active_engine() == "ziamath":
+                    align = fragment.split("@{}")[1]
+                    content = fragment.split("@{}}", 1)[1].split(r"\end{tabular}")[0]
+                    mathrender.render_lines_async(content.split(r"\\{}"),
+                                                  {"l": "left", "c": "center", "r": "right"}[align], _done)
+                else:
+                    render_async(fragment, _done)
         self._reposition()
         self.update()
 
@@ -2283,7 +2647,16 @@ class _WireMidLabel(QGraphicsItem):
                     self._reposition()
                     self.update()
 
-                render_async(fragment, _done)
+                from app.preview import mathrender
+                if (lines := shortstack_lines(fragment)) and mathrender._active_engine() == "ziamath":
+                    mathrender.render_lines_async(lines, "center", _done)
+                elif fragment.startswith(r"\begin{tabular}") and mathrender._active_engine() == "ziamath":
+                    align = fragment.split("@{}")[1]
+                    content = fragment.split("@{}}", 1)[1].split(r"\end{tabular}")[0]
+                    mathrender.render_lines_async(content.split(r"\\{}"),
+                                                  {"l": "left", "c": "center", "r": "right"}[align], _done)
+                else:
+                    render_async(fragment, _done)
         self._reposition()
         self.update()
 
@@ -2367,6 +2740,7 @@ class WireItem(QGraphicsItem):
         # The scene recomputes and assigns this on every rebuild, like
         # locked_indices; empty when line-hops are disabled or none apply.
         self.hops: list = []
+        self.gaps: list = []
         # Live drag preview: when set, painted instead of self.wire.points.
         self._preview_points: list[tuple[float, float]] | None = None
         # Text/math labels at each end (children); configured by refresh_labels.
@@ -2654,7 +3028,8 @@ class WireItem(QGraphicsItem):
         ys = [p[1] * GRID_PX for p in pts]
         # +HOP_R so a hop bump (which bulges perpendicular to the wire) is never
         # clipped from the repaint region.
-        margin = max(LINE_W, self._line_width_px()) + max(PIN_R, self.ARROW_LEN) + 3 + HOP_R
+        radius = max((hop.half_width * GRID_PX * 0.4 for hop in self.hops), default=HOP_R)
+        margin = max(LINE_W, self._line_width_px()) + max(PIN_R, self.ARROW_LEN) + 3 + radius
         return QRectF(
             min(xs) - margin,
             min(ys) - margin,
@@ -2671,7 +3046,7 @@ class WireItem(QGraphicsItem):
         stale hop that no longer lies on the polyline is simply skipped — the
         scene keeps ``self.hops`` in sync with the preview during a drag.
         """
-        return _polyline_with_hops(pts, self.hops)
+        return _polyline_with_hops(pts, self.hops, self.gaps)
 
     #: Half-width (px) of the clickable band around each wire segment.
     HIT_TOL: float = 6.0
@@ -2744,10 +3119,35 @@ class WireItem(QGraphicsItem):
             color = style.COLOR_HOVER
         else:
             color = style.COLOR_NORMAL
-        painter.setPen(_pen(color, self._line_width_px(), self._line_pen_style()))
+        if self.wire.line_color and not self.isSelected() and not self._hovered:
+            color = _resolve_tikz_color(self.wire.line_color).name()
+        pen = _pen(color, self._line_width_px(), self._line_pen_style())
+        if lengths := dash_lengths(self.wire.line_style):
+            pen.setDashPattern([n * PX_PER_PT / pen.widthF() for n in lengths])
+        painter.setPen(pen)
         painter.setBrush(Qt.NoBrush)
         pts = [QPointF(x * GRID_PX, y * GRID_PX) for x, y in pts_gu]
         painter.drawPath(self._build_wire_path(pts))
+        for hop in self.gaps:
+            if not (hop.vertical_color or hop.vertical_dash or hop.vertical_thickness != 1):
+                continue
+            center = QPointF(hop.point[0] * GRID_PX, hop.point[1] * GRID_PX)
+            axis = _gap_axis(hop)
+            span = axis * (hop.half_width * GRID_PX)
+            painter.save()
+            painter.setPen(_pen(style.COLOR_BACKGROUND, pen.widthF() + 1))
+            painter.drawLine(center - span, center + span)
+            cross = QPen(pen)
+            if hop.vertical_color and hop.vertical_color != "default":
+                cross.setColor(_resolve_tikz_color(hop.vertical_color))
+            cross.setWidthF(pen.widthF() * hop.vertical_thickness)
+            if hop.vertical_dash and hop.vertical_dash != "default":
+                cross.setStyle(_resolve_pen_style(hop.vertical_dash))
+            painter.setPen(cross)
+            a, b = (0.5, 0.3) if hop.mode == "jump" else (0.1, -0.1)
+            painter.drawLine(center + span, center + span * a)
+            painter.drawLine(center + span * b, center - span)
+            painter.restore()
 
         # Custom endpoint markers (e.g. arrowheads for block diagrams).
         self._draw_markers(painter, pts, color)
@@ -2755,7 +3155,7 @@ class WireItem(QGraphicsItem):
         # Draw draggable vertex handles when the wire is selected or hovered,
         # so the user can see which nodes can be moved. Locked endpoints (on a
         # pin) are not drawn as grab handles.
-        if self.isSelected() or self._hovered:
+        if style.SHOW_EDIT_MARKS and (self.isSelected() or self._hovered):
             painter.setPen(_pen(style.COLOR_SELECTED, 1.0))
             painter.setBrush(QBrush(QColor(style.COLOR_LABEL_BG)))
             for i, pt in enumerate(pts):
@@ -2792,6 +3192,7 @@ class WirePreviewItem(QGraphicsItem):
         # scene recomputes these as the cursor moves (set before set_path so the
         # geometry-change covers the bumps).
         self.hops: list = []
+        self.gaps: list = []
         self.setZValue(1000)               # above components, like the place ghost
         self.setAcceptedMouseButtons(Qt.NoButton)  # never steal clicks
 
@@ -2958,7 +3359,9 @@ class JunctionItem(QGraphicsItem):
         painter.setRenderHint(QPainter.Antialiasing, True)
         color = style.COLOR_SELECTED if self._hover else style.COLOR_NORMAL
         painter.setPen(_pen(color, 1.0))
-        painter.setBrush(QBrush(QColor(color)))
+        fill = QColor(color)
+        fill.setAlphaF(getattr(self, "fill_opacity", 1.0))
+        painter.setBrush(QBrush(fill))
         painter.drawEllipse(QPointF(0.0, 0.0), self._radius(), self._radius())
 
 
@@ -3010,7 +3413,9 @@ class OpenCircleItem(QGraphicsItem):
     def paint(self, painter: QPainter, option, widget=None) -> None:  # noqa: ANN001
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setPen(_pen(style.COLOR_NORMAL, LINE_W))
-        painter.setBrush(QColor(style.COLOR_BACKGROUND))
+        fill = _resolve_tikz_color(self.fill_color) if getattr(self, "fill_color", "") else QColor(style.COLOR_BACKGROUND)
+        fill.setAlphaF(getattr(self, "fill_opacity", 1.0))
+        painter.setBrush(fill)
         painter.drawEllipse(QPointF(0.0, 0.0), self.R, self.R)
 
 
@@ -3026,16 +3431,33 @@ class _DrawingAnnotationBase(ComponentItem):
     to group the drawing-annotation kinds and host their shared style helpers.
     """
 
+    def _set_fill_brush(self, painter: QPainter) -> None:
+        comp = self._component
+        if self._ghost or not comp.fill_color:
+            painter.setBrush(Qt.NoBrush)
+            return
+        fill = _resolve_tikz_color(comp.fill_color)
+        fill.setAlphaF(comp.fill_opacity)
+        painter.setBrush(QBrush(fill))
+
 
 class ArcItem(_DrawingAnnotationBase):
     """A circular annotation with an end marker tangent to the arc."""
 
+    def _node_text_anchor_rel(self) -> QPointF:
+        comp = self._component
+        dx, dy = comp.center_offset(comp.start_angle)
+        return self.transform().map(QPointF(dx * GRID_PX, -dy * GRID_PX))
+
+    def _node_text_fraction(self) -> tuple[float, float]:
+        return LABEL_DIRECTIONS["center"]
+
     def _paths(self) -> tuple[QPainterPath, QPainterPath]:
         comp = self._component
         radius = comp.radius * GRID_PX
-        start = math.radians(comp.start_angle)
         sweep = comp.end_angle - comp.start_angle
-        cx, cy = -radius * math.cos(start), radius * math.sin(start)
+        dx, dy = comp.center_offset(comp.start_angle)
+        cx, cy = dx * GRID_PX, -dy * GRID_PX
         circle = QRectF(cx - radius, cy - radius, 2 * radius, 2 * radius)
         curve = QPainterPath()
         curve.arcMoveTo(circle, comp.start_angle)
@@ -3103,7 +3525,7 @@ class ArcItem(_DrawingAnnotationBase):
         if self._component.arrow_style not in ("To", "Bar"):
             painter.setBrush(QBrush(QColor(color)))
         painter.drawPath(tip)
-        if self.isSelected() and not self._ghost:
+        if style.SHOW_EDIT_MARKS and self.isSelected() and not self._ghost:
             painter.setPen(_pen(style.COLOR_SELECTED, 1.0))
             painter.setBrush(Qt.NoBrush)
             painter.drawEllipse(curve.pointAtPercent(0), 2.5, 2.5)
@@ -3228,7 +3650,7 @@ class TextNodeItem(_DrawingAnnotationBase):
             if not self._ghost:
                 painter.drawText(rect, Qt.AlignCenter, "Text")
 
-        if self.isSelected() and not self._ghost:
+        if style.SHOW_EDIT_MARKS and self.isSelected() and not self._ghost:
             painter.setPen(_pen(style.COLOR_SELECTED, 1.0, Qt.DashLine))
             painter.setBrush(Qt.NoBrush)
             painter.drawRect(rect)
@@ -3588,12 +4010,12 @@ class RectItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
             return base.united(text_rect)
         return base
 
-    def _parse_options(self) -> tuple[Qt.PenStyle, float, str]:
-        """Return (pen_style, line_width_px, fill_color_name) from the style fields."""
+    def _set_shape_style(self, painter: QPainter, color: str) -> None:
         comp = self._component
         # Convert pt to pixels: 1 pt ≈ 1.333 px at 96 dpi; keep proportional.
         line_width_px = comp.line_width * 1.333
-        return _resolve_pen_style(comp.line_style), line_width_px, comp.fill_color
+        painter.setPen(_pen(_outline_color(comp, color), line_width_px, _resolve_pen_style(comp.line_style)))
+        self._set_fill_brush(painter)
 
     def shape(self) -> QPainterPath:
         """Full rectangle area (interior + border) as the hit region.
@@ -3632,14 +4054,7 @@ class RectItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
 
     def _draw_shape(self, painter: QPainter, color: str, rect: QRectF) -> None:
         """Stroke/fill the outline shape. Overridden by CircleItem (ellipse)."""
-        pen_style, line_width_px, fill = self._parse_options()
-        painter.setPen(_pen(_outline_color(self._component, color), line_width_px, pen_style))
-        if fill and not self._ghost:
-            fill_color = _resolve_tikz_color(fill)
-            fill_color.setAlphaF(self._component.fill_opacity)
-            painter.setBrush(QBrush(fill_color))
-        else:
-            painter.setBrush(Qt.NoBrush)
+        self._set_shape_style(painter, color)
         painter.drawRect(rect)
 
     def _draw_body(self, painter: QPainter, color: str, ep: QPointF) -> None:
@@ -3673,6 +4088,33 @@ class RectItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
                 painter.setBrush(Qt.NoBrush)
                 painter.drawText(label, Qt.AlignCenter | Qt.TextDontClip, text)
 
+    def _inside_path(self, width: float) -> QPainterPath | None:
+        from app.preview.mathrender import render_async
+
+        comp = self._component
+        align = {"left": r"\raggedright", "center": r"\centering", "right": r"\raggedleft"}
+        font = (r"\bfseries" if comp.font_bold else "") + (r"\itshape" if comp.font_italic else "")
+        lines = rectangle_lines(comp.rect_text)
+        fragment = (rf"\parbox{{{width / GRID_PX:.6f}cm}}{{\fontsize{{{comp.font_size:g}}}"
+                    rf"{{{comp.font_size * 1.2:g}}}\selectfont{font}"
+                    rf"{align[comp.rect_text_align]} {lines}}}")
+        if fragment != getattr(self, "_inside_fragment", None):
+            self._inside_fragment = fragment
+            self._inside_vector = None
+
+            def ready(path):
+                if isValid(self) and fragment == self._inside_fragment:
+                    self._inside_vector = path
+                    self.update()
+
+            from app.preview import mathrender
+            if mathrender._active_engine() == "ziamath":
+                mathrender.render_lines_async(comp.rect_text.splitlines(), comp.rect_text_align, ready,
+                                              size=comp.font_size, width=width / _VEC_SCALE)
+            else:
+                render_async(fragment, ready)
+        return self._inside_vector
+
     def _draw_inside_text(self, painter: QPainter, color: str, box: QRectF) -> None:
         comp = self._component
         padding = RECT_TEXT_PADDING_PT * PX_PER_PT
@@ -3691,7 +4133,19 @@ class RectItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
         painter.setFont(_fonted_qfont(comp))
         ink = _resolve_tikz_color(comp.rect_text_color) if comp.rect_text_color else QColor(color)
         painter.setPen(ink)
-        painter.drawText(area, flags, comp.rect_text)
+        path = self._inside_path(area.width())
+        if path is not None and not path.isEmpty():
+            bounds = path.boundingRect()
+            x = area.left() + (area.width() - bounds.width() * _VEC_SCALE) * {
+                "left": 0, "center": 0.5, "right": 1,
+            }[comp.rect_text_align]
+            y = area.top() + (area.height() - bounds.height() * _VEC_SCALE) * fy
+            painter.translate(x, y)
+            painter.scale(_VEC_SCALE, _VEC_SCALE)
+            painter.translate(-bounds.topLeft())
+            painter.fillPath(path, ink)
+        else:
+            painter.drawText(area, flags, comp.rect_text)
         painter.restore()
 
     def _connection_dots_local(self) -> list[QPointF]:
@@ -3742,7 +4196,7 @@ class RectItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
         # Muted connection-point dots around the perimeter (where wires attach).
         self._draw_connection_dots(painter)
         # Resize handle at the far corner when selected.
-        if self.isSelected() and not self._ghost:
+        if style.SHOW_EDIT_MARKS and self.isSelected() and not self._ghost:
             painter.setPen(_pen(style.COLOR_SELECTED, 1.0))
             painter.setBrush(QBrush(QColor(style.COLOR_SELECTED)))
             painter.drawRect(
@@ -3763,12 +4217,7 @@ class CircleItem(RectItem):
     """
 
     def _draw_shape(self, painter: QPainter, color: str, rect: QRectF) -> None:
-        pen_style, line_width_px, fill = self._parse_options()
-        painter.setPen(_pen(_outline_color(self._component, color), line_width_px, pen_style))
-        if fill and not self._ghost:
-            painter.setBrush(QBrush(_resolve_tikz_color(fill)))
-        else:
-            painter.setBrush(Qt.NoBrush)
+        self._set_shape_style(painter, color)
         painter.drawEllipse(rect)
 
     def shape(self) -> QPainterPath:
@@ -3897,10 +4346,7 @@ class BipoleItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
         assert isinstance(comp, _BipoleComponent)
         bw_px = comp.line_width * GRID_PX / _PT_PER_GU
         painter.setPen(_pen(_outline_color(comp, color), bw_px, _resolve_pen_style(comp.line_style)))
-        if comp.fill_color and not self._ghost:
-            painter.setBrush(QBrush(_resolve_tikz_color(comp.fill_color)))
-        else:
-            painter.setBrush(Qt.NoBrush)
+        self._set_fill_brush(painter)
         painter.drawRect(rect)
         label = _extract_bipole_label(self._component.options)
         if label and not self._ghost and not self._options_item.is_editing:
@@ -3931,7 +4377,7 @@ class BipoleItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
             painter.setBrush(self._pin_brush())
             for pt in (QPointF(0.0, 0.0), ep):
                 painter.drawEllipse(pt, PIN_R, PIN_R)
-        if self.isSelected() and not self._ghost:
+        if style.SHOW_EDIT_MARKS and self.isSelected() and not self._ghost:
             painter.setPen(_pen(style.COLOR_SELECTED, 1.0))
             painter.setBrush(QBrush(QColor(style.COLOR_SELECTED)))
             handles = [ep]
@@ -4100,6 +4546,12 @@ class _ResizableNodeItem(ComponentItem):
                 dash_for_pen(sym.dash, PX_PER_PT, pen_w) if sym.dash else None))
             if _fc and sym is fill_path:
                 painter.setBrush(QBrush(_resolve_tikz_color(_fc)))
+            elif sym.filled and self._component.kind in controls.POLES:
+                settings = self._component.document_style or {}
+                pole = "open" if self._component.kind.startswith("o") else "full"
+                fill = _resolve_tikz_color(settings["open poles fill"]) if pole == "open" and "open poles fill" in settings else QColor(style.COLOR_BACKGROUND if pole == "open" else _ink)
+                fill.setAlphaF(max(0, min(1, controls.numeric(settings, f"poles/{pole} fill opacity", 1))))
+                painter.setBrush(QBrush(fill))
             elif sym.filled:
                 fill = (style.COLOR_BACKGROUND if sym.fill_bg
                         else effective_color(sym.fill_color, _ink))
@@ -4124,7 +4576,7 @@ class _ResizableNodeItem(ComponentItem):
                 painter.drawEllipse(QPointF(dx * GRID_PX * wf, dy * GRID_PX * hf),
                                     PIN_R, PIN_R)
         # Resize handles at all four corners (when selected).
-        if self.isSelected() and not self._ghost:
+        if style.SHOW_EDIT_MARKS and self.isSelected() and not self._ghost:
             painter.setPen(_pen(style.COLOR_SELECTED, 1.0))
             painter.setBrush(QBrush(QColor(style.COLOR_SELECTED)))
             for hp in self._handle_positions():
@@ -4220,7 +4672,7 @@ class _ResizableGateItem(ComponentItem):
 
     def paint(self, painter: QPainter, option, widget=None) -> None:  # noqa: ANN001
         super().paint(painter, option, widget)
-        if self.isSelected() and not self._ghost:
+        if style.SHOW_EDIT_MARKS and self.isSelected() and not self._ghost:
             painter.setPen(_pen(style.COLOR_SELECTED, 1.0))
             painter.setBrush(QBrush(QColor(style.COLOR_SELECTED)))
             for hp in self._handle_positions():
@@ -4245,7 +4697,7 @@ class _ResizablePathItem(_ResizableTwoTerminalItem):
 
     def paint(self, painter: QPainter, option, widget=None) -> None:  # noqa: ANN001
         ComponentItem.paint(self, painter, option, widget)   # span-aware symbol + pins
-        if self.isSelected() and not self._ghost:
+        if style.SHOW_EDIT_MARKS and self.isSelected() and not self._ghost:
             painter.setPen(_pen(style.COLOR_SELECTED, 1.0))
             painter.setBrush(QBrush(QColor(style.COLOR_SELECTED)))
             for h in (QPointF(0.0, 0.0), self._endpoint_px()):

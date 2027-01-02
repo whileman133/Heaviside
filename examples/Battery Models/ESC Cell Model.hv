@@ -1,5 +1,5 @@
 {
-  "version": "0.15",
+  "version": "0.19",
   "name": "untitled",
   "config": {
     "voltage_style": "american",
@@ -24,7 +24,8 @@
       ],
       "rotation": 0,
       "mirror": false,
-      "options": "l=$R_1$"
+      "options": "l=$R_1$",
+      "fill_opacity": 0.5
     },
     {
       "id": "210deea0-962b-4944-b382-1b6b51c96b8e",
@@ -39,7 +40,8 @@
       "label_offset": [
         12.9296875,
         36.0
-      ]
+      ],
+      "fill_opacity": 0.5
     },
     {
       "id": "b2b70fe3-56b7-451f-b780-49da42ed0e9b",
@@ -50,7 +52,8 @@
       ],
       "rotation": 0,
       "mirror": false,
-      "options": "l=$R_0$"
+      "options": "l=$R_0$",
+      "fill_opacity": 0.5
     },
     {
       "id": "daf6fbff-176d-4ef6-bee4-5b4c30a86e91",
@@ -62,6 +65,7 @@
       "rotation": 0,
       "mirror": false,
       "options": "t=hyst",
+      "fill_opacity": 0.5,
       "font_size": 10.0,
       "font_family": "sans"
     },
@@ -78,7 +82,8 @@
       "label_offset": [
         -179.48538975709926,
         42.956482089365636
-      ]
+      ],
+      "fill_opacity": 0.5
     },
     {
       "id": "7d0d0652-5da9-4188-8ffb-7362c598d0f7",

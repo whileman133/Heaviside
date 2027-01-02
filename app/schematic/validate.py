@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 
-from app.components.model import ARC_ARROW_STYLES, ArcComponent
+from app.components.model import ARC_ARROW_STYLES, ArcComponent, StyledComponent
 from app.components.registry import REGISTRY
 from app.schematic.model import Schematic, component_connection_points
 
@@ -33,6 +33,34 @@ def _is_on_grid(value: float) -> bool:
     return (value * 4) == int(value * 4)
 
 
+def wire_point_validator(schematic: Schematic):
+    """Snapshot the grid and the off-grid alignment lines of the current pins."""
+    offgrid_pin_xs: set[float] = set()
+    offgrid_pin_ys: set[float] = set()
+    offgrid_pin_diag1: set[float] = set()   # x − y, for the +45° pin lines
+    offgrid_pin_diag2: set[float] = set()   # x + y, for the −45° pin lines
+    for comp in schematic.components:
+        spec = schematic.custom_components.get(comp.kind)
+        for px, py in component_connection_points(comp, custom_spec=spec):
+            off = not (_is_on_grid(px) and _is_on_grid(py))
+            if not _is_on_grid(px):
+                offgrid_pin_xs.add(round(px, 6))
+            if not _is_on_grid(py):
+                offgrid_pin_ys.add(round(py, 6))
+            if off:                          # the pin's two 45° lead lines
+                offgrid_pin_diag1.add(round(px - py, 6))
+                offgrid_pin_diag2.add(round(px + py, 6))
+
+    def valid(point: tuple[float, float]) -> bool:
+        x, y = point
+        bad_x = not _is_on_grid(x) and round(x, 6) not in offgrid_pin_xs
+        bad_y = not _is_on_grid(y) and round(y, 6) not in offgrid_pin_ys
+        return (not (bad_x or bad_y) or round(x - y, 6) in offgrid_pin_diag1
+                or round(x + y, 6) in offgrid_pin_diag2)
+
+    return valid
+
+
 def validate(schematic: Schematic) -> list[str]:
     """
     Validate all invariants for *schematic*.
@@ -47,9 +75,10 @@ def validate(schematic: Schematic) -> list[str]:
     # the document is active — but a valid document is self-describing, so accept a
     # kind the document defines even when its runtime registration is not in effect).
     # ------------------------------------------------------------------
-    custom_kinds = set(getattr(schematic, "custom_components", {}))
     for comp in schematic.components:
-        if comp.kind not in REGISTRY and comp.kind not in custom_kinds:
+        if comp.kind not in schematic.custom_components and (
+            comp.kind not in REGISTRY or REGISTRY[comp.kind].base_kind is not None
+        ):
             errors.append(
                 f"Component '{comp.id}': unknown kind '{comp.kind}' (not in REGISTRY)"
             )
@@ -58,6 +87,8 @@ def validate(schematic: Schematic) -> list[str]:
     # Invariant 2: all Component.rotation values are a 45° multiple (0..315)
     # ------------------------------------------------------------------
     for comp in schematic.components:
+        if isinstance(comp, StyledComponent) and not 0 <= comp.fill_opacity <= 1:
+            errors.append(f"Component '{comp.id}': fill opacity must be between 0 and 1")
         if isinstance(comp, ArcComponent):
             if not all(math.isfinite(v) for v in (comp.start_angle, comp.end_angle, comp.radius)):
                 errors.append(f"Arc '{comp.id}': angles and radius must be finite")
@@ -95,27 +126,10 @@ def validate(schematic: Schematic) -> list[str]:
     #     45°-rotated / off-grid pin: the diagonal comes straight off the pin, §6.4).
     # Any other off-grid value — a stray vertex unrelated to a pin — is still an error.
     # ------------------------------------------------------------------
-    offgrid_pin_xs: set[float] = set()
-    offgrid_pin_ys: set[float] = set()
-    offgrid_pin_diag1: set[float] = set()   # x − y, for the +45° pin lines
-    offgrid_pin_diag2: set[float] = set()   # x + y, for the −45° pin lines
-    for comp in schematic.components:
-        for px, py in component_connection_points(comp):
-            off = not (_is_on_grid(px) and _is_on_grid(py))
-            if not _is_on_grid(px):
-                offgrid_pin_xs.add(round(px, 6))
-            if not _is_on_grid(py):
-                offgrid_pin_ys.add(round(py, 6))
-            if off:                          # the pin's two 45° lead lines
-                offgrid_pin_diag1.add(round(px - py, 6))
-                offgrid_pin_diag2.add(round(px + py, 6))
+    valid_point = wire_point_validator(schematic)
     for wire in schematic.wires:
         for i, (x, y) in enumerate(wire.points):
-            bad_x = not _is_on_grid(x) and round(x, 6) not in offgrid_pin_xs
-            bad_y = not _is_on_grid(y) and round(y, 6) not in offgrid_pin_ys
-            on_pin_diag = (round(x - y, 6) in offgrid_pin_diag1
-                           or round(x + y, 6) in offgrid_pin_diag2)
-            if (bad_x or bad_y) and not on_pin_diag:
+            if not valid_point((x, y)):
                 errors.append(
                     f"Wire '{wire.id}': point[{i}] ({x}, {y}) is not on a 0.25 GU boundary"
                 )

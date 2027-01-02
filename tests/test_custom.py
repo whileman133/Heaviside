@@ -213,6 +213,39 @@ def test_validate_rejects_undeclared_custom_kind():
 # Serialization round-trip
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("active_definition", [False, True])
+def test_load_custom_pin_wires_uses_saved_offsets(tmp_path, active_definition):
+    from app.components.model import SymbolComponent
+    from app.schematic import io
+
+    spec = _xfmr_spec("custom:555 timer")
+    spec.base_kind = "muxdemux"
+    spec.pins = [{"name": "R1", "offset": [1.68, -1.12], "anchor": "rpin 1"}]
+    part = SymbolComponent(id="timer", kind=spec.name, position=(84.25, 81.75),
+                           rotation=0, options="", line_color="red")
+    wire = Wire(id="output", points=[(85.93, 80.63), (86.5, 80.63)])
+    doc = Schematic(version=io._FORMAT_VERSION, name="timer", components=[part],
+                    wires=[wire], custom_components={spec.name: spec})
+    path = tmp_path / "timer.hv"
+    io.save(doc, path)
+
+    if active_definition:
+        # A different open document can use the same name for different geometry.
+        registry.register_runtime_component(custom.spec_to_component_def(_xfmr_spec(spec.name)))
+    previous = registry.REGISTRY.get(spec.name)
+    loaded = io.load(path)
+    assert loaded.components == [part]
+    assert loaded.wires == [wire]
+    assert registry.REGISTRY.get(spec.name) is previous
+
+    loaded.components[0].rotation = 90
+    loaded.components[0].mirror = True
+    loaded.wires[0].points = [(83.13, 83.43), (83.13, 84)]
+    assert validate(loaded) == []
+    loaded.wires[0].points = [(83.13, 83.44), (83.13, 84)]
+    assert any("0.25 GU" in err for err in validate(loaded))
+
+
 def test_io_round_trip(tmp_path):
     from app.schematic import io
     spec = _xfmr_spec()
@@ -305,6 +338,52 @@ def test_build_custom_captures_color_and_dash():
     assert any(p.get("stroke", "#000").lower() not in ("#000", "") for p in paths), \
         "expected a non-black stroke captured"
     assert any(p.get("dash") for p in paths), "expected a dash array captured"
+
+
+@_skip_tex
+def test_custom_muxdemux_555_visible_pins_and_wire_export(tmp_path):
+    from app.schematic import io
+    from app.schematic.model import component_pin_positions
+
+    options = (
+        "muxdemux def={Lh=8, NL=4, Rh=8, NR=2, NB=1, NT=2, w=5}, "
+        "muxdemux label={L1=DISCH, L3=THRESH, L4=TRIG, T1=RESET, T2=VCC, "
+        "B1=GND, R1=OUT, R2=CONT, LU1=7, LU3=6, LU4=2, TL1=4, TL2=8, "
+        "BL1=1, RU1=3, RU2=5}, draw only left pins={1,3,4}, "
+        "draw only right pins={1,2}, draw only top pins={1,2}, "
+        "draw only bottom pins={1}, external pins width=0.2"
+    )
+    spec = custom.build_custom("custom:555", "555", "Custom", "muxdemux", [], options)
+    assert [p["name"] for p in spec.pins] == ["L1", "L3", "L4", "R1", "R2", "T1", "T2", "B1"]
+    anchors = ["lpin 1", "lpin 3", "lpin 4", "rpin 1", "rpin 2", "tpin 1", "tpin 2", "bpin 1"]
+    assert [p["anchor"] for p in spec.pins] == anchors
+    assert spec.pins[1]["offset"] == pytest.approx([-1.68, 0.56], abs=0.001)
+
+    comp = Component(id="aaaa1111", kind=spec.name, position=(4.0, 4.0), rotation=0, options="")
+    doc = Schematic(version=io._FORMAT_VERSION, name="timer", components=[comp],
+                    custom_components={spec.name: spec})
+    registry.sync_runtime_components(doc)
+    for i, (x, y) in enumerate(component_pin_positions(comp)):
+        doc.wires.append(Wire(id=f"wire{i}", points=[(x, y), (round(x) + 1, y)]))
+    path = tmp_path / "timer.hv"
+    io.save(doc, path)
+    registry.reset_runtime_components()
+    loaded = io.load(path)
+    registry.sync_runtime_components(loaded)
+    source = generate(loaded, y_flip=True)
+    for anchor in anchors:
+        assert f"(node_aaaa1111.{anchor})" in source
+    assert "(node_aaaa1111.lpin 2)" not in source
+
+
+@_skip_tex
+def test_custom_muxdemux_scoped_counts_and_ranges():
+    spec = custom.build_custom(
+        "custom:mux", "Mux", "Custom", "muxdemux",
+        ["multipoles/muxdemux/.cd, NL=5, NR=1, NT=0, NB=0"],
+        "draw only left pins={2-4}, external pins width=0",
+    )
+    assert [p["name"] for p in spec.pins] == ["L2", "L3", "L4", "R1"]
 
 
 @_skip_tex
@@ -408,6 +487,30 @@ def test_palette_lists_registered_custom_after_refresh():
     p.refresh_registry()
     assert spec.name in p._by_cat[CUSTOM_CATEGORY]
     p.deleteLater()
+
+
+def test_custom_render_failure_keeps_compiler_log(monkeypatch, qapp):
+    from app.components.render import RenderError
+    from app.ui.custom_component_dialog import CustomComponentDialog
+
+    log = "Compiler output\n" * 100 + "! Last diagnostic"
+
+    def fail(**kwargs):
+        raise RenderError("Render failed", log)
+
+    monkeypatch.setattr(custom, "build_custom", fail)
+    dlg = CustomComponentDialog()
+    dlg._name.setText("Test")
+    dlg._base.setCurrentIndex(dlg._base.findData("transformer"))
+    dlg._render()
+    assert dlg._build_thread.wait(5000)
+    qapp.processEvents()
+    assert dlg._error_log.text.toPlainText().endswith(log)
+    dlg._error_log.copy_button.click()
+    assert qapp.clipboard().text().endswith(log)
+    dlg._name.setText("Revised")
+    assert dlg._error_log.isHidden()
+    dlg.close()
 
 
 @_skip_tex

@@ -10,7 +10,7 @@ from app.codegen.circuitikz import generate
 from app.components.model import ARC_ARROW_STYLES, ArcComponent
 from app.schematic.io import load, save
 from app.schematic.model import component_pin_positions
-from app.ui.properties import ArcSection, FillBorderSection, PropertiesPanel
+from app.ui.properties import ArcSection, FillBorderSection, NodeTextSection, PropertiesPanel
 
 
 @pytest.fixture
@@ -61,6 +61,43 @@ def test_arc_inspector_canvas_and_round_trip(app, tmp_path):
     )
 
 
+def test_arc_label_tracks_center_and_round_trips(app, tmp_path):
+    from app.canvas.style import GRID_PX
+
+    scene = SchematicScene()
+    # Keep the exported origin at (0,0) when the arc starts at (1,0).
+    scene.place_component("rect", (0, 0))
+    arc = scene.place_component("arc", (1, 0))
+    scene.edit_arc(arc.id, "end_angle", -300)
+    panel = PropertiesPanel()
+    panel.set_scene(scene)
+    panel.show_component(arc.id)
+    label = next(s for s in panel._sections if isinstance(s, NodeTextSection))
+    assert label._title_label.text() == "Label"
+    label._field.setText("$i_1$")
+    label.flush_pending_edits()
+    assert r"\node at (0.5,0) {$i_1$};" in generate(scene.schematic, y_flip=True)
+    scene.undo()
+    assert r"\node at" not in generate(scene.schematic)
+    scene.redo()
+
+    scene.edit_arc(arc.id, "radius", 2)
+    scene.edit_arc(arc.id, "start_angle", 30)
+    scene.rotate_component(arc.id, 90)
+    scene.mirror_component(arc.id, True)
+    item = scene._comp_items[arc.id]
+    text = item._node_text_item
+    assert text.isVisible()
+    assert text._label_anchor == (0.5, 0.5)
+    assert text._center_rel.x() / GRID_PX == pytest.approx(1)
+    assert text._center_rel.y() / GRID_PX == pytest.approx(-3**0.5)
+    path = tmp_path / "labeled.hv"
+    save(scene.schematic, path)
+    reopened = load(path)
+    assert r"\node at (2,1.732051) {$i_1$};" in generate(reopened, y_flip=True)
+    assert r"\node at (2,-1.732051) {$i_1$};" in generate(reopened, y_flip=False)
+
+
 def test_reflected_arc_preserves_sweep_and_export_precision(app):
     scene = SchematicScene()
     scene.place_component("arc", (0, 0))
@@ -74,6 +111,7 @@ def test_reflected_arc_preserves_sweep_and_export_precision(app):
 
 def test_stroke_tvs_diode_accepts_independent_line_and_fill_colors(app):
     scene = SchematicScene()
+    scene.auto_number_passives = False
     diode = scene.place_component("stroke TVS diode", (0, 0))
     panel = PropertiesPanel()
     panel.set_scene(scene)

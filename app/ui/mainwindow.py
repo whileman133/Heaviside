@@ -89,6 +89,7 @@ from app.schematic.io import SchematicLoadError, SchematicSaveError, load, save
 from app.schematic.model import Schematic
 from app.ui.palette import ComponentPalette, WiringQuickBar
 from app.ui import theme
+from app.ui.errorlog import ErrorLog, show_error_log
 from app.ui.preferences import (
     DEFAULT_LIBRARY_NAME, Preferences, PreferencesDialog, default_library_path,
 )
@@ -335,6 +336,7 @@ class MainWindow(QMainWindow):
 
         # -- Core objects --------------------------------------------------
         self._scene = SchematicScene()
+        self._scene.auto_number_passives = self._prefs.auto_number_passives
         self._view = SchematicView(self._scene)
         self._preview_worker = PreviewWorker(self, dpi=300)
         self._preview_worker.set_dark(self._dark)  # render the preview dark to match
@@ -642,6 +644,9 @@ class MainWindow(QMainWindow):
         self._act_open.setShortcut(QKeySequence.Open)
         self._act_open.triggered.connect(self._on_open)
         file_menu.addAction(self._act_open)
+        self._recent_menu = file_menu.addMenu("Open Recent")
+        self._recent_menu.aboutToShow.connect(self._populate_recent_menu)
+        self._recent_menu.triggered.connect(self._open_recent)
 
         self._build_examples_menu(file_menu)
 
@@ -745,6 +750,8 @@ class MainWindow(QMainWindow):
         self._act_new_custom = QAction("New &Custom Component…", self)
         self._act_new_custom.triggered.connect(self._on_new_custom_component)
         edit_menu.addAction(self._act_new_custom)
+        edit_menu.addAction("Create subcircuit from selection…", lambda: self._new_block(False))
+        edit_menu.addAction("Import declared shape…", lambda: self._new_block(True))
         self._act_manage_libraries = QAction("Manage Component &Libraries…", self)
         self._act_manage_libraries.triggered.connect(self._on_manage_libraries)
         edit_menu.addAction(self._act_manage_libraries)
@@ -800,6 +807,8 @@ class MainWindow(QMainWindow):
         act_compile.triggered.connect(self._on_compile_now)
         view_menu.addAction(act_compile)
 
+        self._view_menu = view_menu
+
         # Help menu.
         help_menu = mb.addMenu("&Help")
         self._act_help = QAction("&Keyboard Shortcuts && Gestures", self)
@@ -840,6 +849,12 @@ class MainWindow(QMainWindow):
 
         tb.addAction(self._act_new)
         tb.addAction(self._act_open)
+        self._recent_button = QToolButton()
+        self._recent_button.setText("Open Recent")
+        self._recent_button.setCursor(Qt.PointingHandCursor)
+        self._recent_button.setMenu(self._recent_menu)
+        self._recent_button.setPopupMode(QToolButton.InstantPopup)
+        tb.addWidget(self._recent_button)
         tb.addAction(self._act_save)
         tb.addSeparator()
         tb.addAction(self._act_undo)
@@ -988,7 +1003,8 @@ class MainWindow(QMainWindow):
         outer.setSpacing(0)
 
         # Left: palette, spanning the full window height.
-        self._palette = ComponentPalette()
+        self._palette = ComponentPalette(shortcut_parent=self)
+        self._palette.search_requested.connect(self._show_palette)
         self._palette.set_scene(self._scene)
         self._palette.new_custom_requested.connect(self._on_new_custom_component)
         self._palette.edit_custom_requested.connect(self._on_edit_custom_component)
@@ -1005,7 +1021,10 @@ class MainWindow(QMainWindow):
         self._library_watcher.directoryChanged.connect(
             lambda _path: self._palette.refresh_libraries())
         self._apply_libraries()
-        outer.addWidget(self._palette)
+        self._palette_split = QSplitter(Qt.Horizontal)
+        self._palette_split.setHandleWidth(4)
+        self._palette_split.addWidget(self._palette)
+        outer.addWidget(self._palette_split)
 
         # Right: a vertical stack of (canvas | properties) over (source | preview).
         right = QWidget()
@@ -1013,7 +1032,7 @@ class MainWindow(QMainWindow):
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(0)
 
-        # Top of the right region: canvas (stretch) + properties (fixed).
+        # Top of the right region: canvas (stretch) + properties (resizable).
         top_split = QSplitter(Qt.Horizontal)
         top_split.setHandleWidth(4)
 
@@ -1057,9 +1076,10 @@ class MainWindow(QMainWindow):
         # Properties tab has nothing to show until something is selected).
         self._inspector_tabs.setCurrentWidget(self._doc_props)
         top_split.addWidget(self._inspector_tabs)
+        top_split.setCollapsible(0, False)
 
         top_split.setStretchFactor(0, 1)   # canvas: stretch
-        top_split.setStretchFactor(1, 0)   # props: fixed
+        top_split.setStretchFactor(1, 0)   # props: retain the chosen width
         right_layout.addWidget(top_split, 1)
 
         # Bottom of the right region: source panel (left) + preview panel (right),
@@ -1076,7 +1096,7 @@ class MainWindow(QMainWindow):
         bottom_split.setHandleWidth(8)   # gap between the two cards
         bottom_split.setChildrenCollapsible(False)
 
-        self._source_panel = SourcePanel(preferences=self._prefs)
+        self._source_panel = SourcePanel(preferences=self._prefs, shortcut_parent=self)
         self._source_panel.set_scene(self._scene)
         bottom_split.addWidget(self._source_panel)
 
@@ -1092,7 +1112,65 @@ class MainWindow(QMainWindow):
         bottom_layout.addWidget(bottom_split)
         right_layout.addWidget(bottom)
 
-        outer.addWidget(right, 1)
+        self._palette_split.addWidget(right)
+        self._palette_split.setCollapsible(1, False)
+        self._palette_split.setStretchFactor(0, 0)
+        self._palette_split.setStretchFactor(1, 1)
+        self._palette_split.setSizes([self._palette.width(), max(1, self.width() - self._palette.width())])
+
+        self._bottom_strip = bottom
+        self._build_panel_actions()
+
+    def _build_panel_actions(self) -> None:
+        self._view_menu.addSeparator()
+        self._panel_actions = {}
+        self._panel_widgets = {
+            "Component palette": self._palette,
+            "Properties and Document": self._inspector_tabs,
+            "CircuiTikZ source": self._source_panel,
+            "LaTeX preview": self._preview_panel,
+        }
+        for name, panel in self._panel_widgets.items():
+            action = self._view_menu.addAction(name)
+            action.setCheckable(True)
+            action.setChecked(True)
+            self._panel_actions[name] = action
+            action.toggled.connect(self._update_panels)
+            if panel is self._inspector_tabs:
+                continue
+            button = QToolButton()
+            button.setAutoRaise(True)
+            button.setText("×")
+            button.setToolTip(f"Hide {action.text()} (restore from View)")
+            button.setAccessibleName(f"Hide {action.text()}")
+            button.clicked.connect(action.trigger)
+            panel._header.layout().addWidget(button)
+
+        self._hide_panels = self._view_menu.addAction("Hide all menus and previews")
+        self._hide_panels.setShortcut(QKeySequence("F11"))
+        self._hide_panels.setCheckable(True)
+        self._hide_panels.toggled.connect(self._toggle_panels)
+
+    def _show_palette(self) -> None:
+        self._hide_panels.setChecked(False)
+        self._panel_actions["Component palette"].setChecked(True)
+        if self._palette_split.sizes()[0] == 0:
+            self._palette_split.setSizes([self._palette.minimumWidth(), self._palette_split.width()])
+
+    def _toggle_panels(self, hidden: bool) -> None:
+        # Keep individual choices checked so F11 restores the previous layout.
+        for action in self._panel_actions.values():
+            action.setEnabled(not hidden)
+        self._wiring_bar.setVisible(not hidden)
+        self._update_panels()
+
+    def _update_panels(self) -> None:
+        for name, widget in self._panel_widgets.items():
+            visible = not self._hide_panels.isChecked() and self._panel_actions[name].isChecked()
+            widget.setVisible(visible)
+        self._bottom_strip.setVisible(
+            not self._source_panel.isHidden() or not self._preview_panel.isHidden()
+        )
 
     # ------------------------------------------------------------------
     # Status bar
@@ -1282,11 +1360,24 @@ class MainWindow(QMainWindow):
         self._preview_panel.clear()
         self._status_compile.setText("Ready")
 
+    def _populate_recent_menu(self) -> None:
+        self._recent_menu.clear()
+        for path in self._prefs.recent_files:
+            action = self._recent_menu.addAction(str(path).replace("&", "&&"))
+            action.setData(path)
+        if self._recent_menu.isEmpty():
+            self._recent_menu.addAction("No recent schematics").setEnabled(False)
+
+    def _open_recent(self, action: QAction) -> None:
+        if self._confirm_discard():
+            self.load_path(action.data())
+
     def _on_open(self) -> None:
         if not self._confirm_discard():
             return
         path, _ = QFileDialog.getOpenFileName(
-            self, "Open Schematic", "", "Heaviside Schematics (*.hv);;All Files (*)"
+            self, "Open Schematic", self._dialog_directory(self._prefs.default_open_directory),
+            "Heaviside Schematics (*.hv);;All Files (*)",
         )
         if not path:
             return
@@ -1315,6 +1406,7 @@ class MainWindow(QMainWindow):
         self._show_canvas()
         self._scene.set_schematic(schematic)
         self._current_path = Path(path)
+        self._prefs.remember_file(self._current_path)
         self._modified = False
         self._update_title()
         self._props.clear()
@@ -1341,16 +1433,20 @@ class MainWindow(QMainWindow):
                   for text in (c.options, c.node_text, getattr(c, "rect_text", ""))]
         for w in schematic.wires:
             fields += [w.start_label, w.end_label, w.mid_label]
+        specs = list(schematic.custom_components.values())
+        specs.extend(c.native for c in schematic.components if c.native is not None)
+        for spec in specs:
+            fields.extend((spec.definition, spec.extra_options, *spec.ctikzset))
         if not any(contains_dangerous_latex(f or "") for f in fields):
             return False
         self._status_compile.setText(
-            "Warning: this file's labels contain potentially dangerous LaTeX"
+            "Warning: this file contains potentially dangerous LaTeX"
         )
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Warning)
         box.setWindowTitle("Potentially Dangerous LaTeX")
         box.setText(
-            "This file's labels contain LaTeX commands (such as \\write18 or "
+            "This file contains LaTeX commands (such as \\write18 or "
             "\\input) that could execute code or read files when compiled "
             "outside Heaviside — review them before exporting.\n\n"
             "Previews inside Heaviside always compile with shell escape "
@@ -1445,14 +1541,13 @@ class MainWindow(QMainWindow):
             return self._on_save_as()
         return self._do_save(self._current_path)
 
-    def _save_directory(self) -> Path | None:
-        value = self._prefs.default_save_directory
-        directory = Path(value) if value else None
-        return directory if directory is not None and directory.is_dir() else None
+    @staticmethod
+    def _dialog_directory(value: str) -> str:
+        return value if value and Path(value).is_dir() else ""
 
     def _save_suggestion(self, filename: str = "") -> str:
-        directory = self._save_directory()
-        return str(directory / filename) if directory is not None else filename
+        directory = self._dialog_directory(self._prefs.default_save_directory)
+        return str(Path(directory) / filename) if directory else filename
 
     def _on_save_as(self) -> bool:
         """Prompt for a path and save. Returns False when cancelled or failed."""
@@ -1484,6 +1579,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Save Error", str(exc))
             return False
         self._current_path = path
+        self._prefs.remember_file(path)
         self._modified = False
         self._update_title()
         self._auto_export(path)
@@ -1611,6 +1707,7 @@ class MainWindow(QMainWindow):
         """
         if PreferencesDialog(self._prefs, self).exec() == QDialog.Accepted:
             # (Unconnected-pin marks / line-hops are document options now, §10.3.)
+            self._scene.auto_number_passives = self._prefs.auto_number_passives
             self._view.set_placement_shortcuts(self._prefs.component_shortcuts)
             # Apply configured tool paths first so the engine choice, re-typeset,
             # and recompile below all see the updated discovery (§8.7 / §10.8).
@@ -1623,6 +1720,14 @@ class MainWindow(QMainWindow):
             # Recompiles, or refreshes the no-LaTeX notice if a tool is still
             # missing (or clears it once a newly-configured path resolves).
             self._on_auto_compile()
+
+    def _new_block(self, shape, editing=None):
+        from app.ui.block_dialog import BlockDialog
+
+        self._flush_inspector_edits()
+        dialog = BlockDialog(self._scene, self, shape=shape, editing=editing)
+        if dialog.exec() == QDialog.Accepted:
+            self._install_custom_component(dialog.result_spec(), rebuild=bool(editing))
 
     def _on_new_custom_component(self) -> None:
         """Open the custom-component creator (§5.10).
@@ -1653,6 +1758,9 @@ class MainWindow(QMainWindow):
         schematic = self._scene.schematic
         spec = schematic.custom_components.get(kind)
         if spec is None:
+            return
+        if spec.mode:
+            self._new_block(spec.mode != "block", editing=spec)
             return
         dialog = CustomComponentDialog(
             dark=self._dark, existing=set(schematic.custom_components),
@@ -1939,6 +2047,13 @@ class MainWindow(QMainWindow):
             return
         self._status_compile.setText(f"Exported to {Path(path).name}")
 
+    def _show_compile_error(self, title: str, error: CompileError) -> None:
+        if error.log:
+            show_error_log(self, title, f"{error}\n\n{error.log}")
+        else:
+            QMessageBox.critical(self, title, str(error))
+
+
     def _exports_from_canvas(self) -> bool:
         """Whether images are drawn from the canvas, because ``pdflatex`` is missing."""
         return bool(check_dependencies())
@@ -2010,8 +2125,7 @@ class MainWindow(QMainWindow):
                 source, siunitx=sch.siunitx, extra_preamble=sch.preamble))
         except CompileError as exc:
             if not quiet:
-                detail = f"{exc}\n\n{exc.log}".strip() if exc.log else str(exc)
-                QMessageBox.critical(self, "Export Error", detail[:1000])
+                self._show_compile_error("Export Error", exc)
             return None
 
     def _on_export_pdf(self) -> None:
@@ -2050,7 +2164,7 @@ class MainWindow(QMainWindow):
         try:
             eps_bytes = pdf_to_eps(pdf_bytes)
         except CompileError as exc:
-            QMessageBox.critical(self, "Export Error", str(exc))
+            self._show_compile_error("Export Error", exc)
             self._status_compile.setText("Export failed")
             return
         default_name = (self._current_path.stem if self._current_path else "untitled") + ".eps"
@@ -2082,7 +2196,7 @@ class MainWindow(QMainWindow):
         try:
             svg_bytes = pdf_to_svg(pdf_bytes)
         except CompileError as exc:
-            QMessageBox.critical(self, "Export Error", str(exc))
+            self._show_compile_error("Export Error", exc)
             self._status_compile.setText("Export failed")
             return
         default_name = (self._current_path.stem if self._current_path else "untitled") + ".svg"
@@ -2322,12 +2436,14 @@ _HELP_SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
         ("Ctrl+Z",            "Undo the last change."),
         ("Ctrl+Shift+Z",      "Redo the last undone change."),
         ("Ctrl+C",            "Copy the selected components and wires."),
+        ("Ctrl+Alt+C",        "Copy selected CircuiTikZ text, or the full source if none is selected."),
         ("Ctrl+V",            "Paste: the copied items follow the cursor; click to place (Esc cancels)."),
         ("Ctrl+A",            "Select every component and wire."),
         ("Del / Backspace",   "Delete the selection (and wires on its pins)."),
         ("Ctrl+,",            "Open the Preferences dialog."),
     ]),
     ("View", [
+        ("F11",             "Hide all menus and previews or restore the previous layout."),
         ("Ctrl+Return",     "Compile the LaTeX preview now."),
         ("Ctrl+0",          "Zoom and pan to fit the whole schematic."),
         ("Ctrl++ / Ctrl+-", "Zoom in / zoom out."),
@@ -2336,6 +2452,7 @@ _HELP_SHORTCUT_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
         ("S",            "Select tool — pick, move, and edit items."),
         ("W",            "Wire tool — click to route an orthogonal wire."),
         ("P",            "Pan mode — left-drag the canvas to pan (persistent)."),
+        ("Rectangle drag", "Draw a rectangle between opposite corners. Click for the default size."),
         ("Space + drag", "Pan the canvas without leaving the current tool."),
         ("Ctrl+R",       "Rotate the selection (or the placement ghost) 90° "
                          "clockwise (⌘R on macOS)."),
@@ -2849,7 +2966,7 @@ class _PreviewPanel(QWidget):
         # icon above a rich-text message with OS-specific install guidance. This
         # is the "pdflatex not found" state (a missing install, distinct from a
         # document compile error), so it deliberately avoids the alarming red of
-        # `_error_label` below. Given the whole preview area (image hidden) so it
+        # error log below. Given the whole preview area (image hidden) so it
         # sits centred in the middle.
         self._notice = QWidget()
         self._notice.setObjectName("prevNotice")
@@ -2871,11 +2988,9 @@ class _PreviewPanel(QWidget):
         self._notice.hide()
         layout.addWidget(self._notice, 1)
 
-        self._error_label = QLabel()
-        self._error_label.setWordWrap(True)
-        self._error_label.setStyleSheet("color: red; font-size: 10px; border: none; padding: 4px 8px;")
-        self._error_label.hide()
-        layout.addWidget(self._error_label)
+        self._error_log = ErrorLog()
+        self._error_log.hide()
+        layout.addWidget(self._error_log, 1)
 
         self._raw_image: QImage | None = None
         self.apply_theme()
@@ -2887,6 +3002,7 @@ class _PreviewPanel(QWidget):
         self.setStyleSheet(theme.panel_frame_qss("prevPanel"))
         self._header.setStyleSheet(theme.panel_header_qss())
         self._title.setStyleSheet(theme.panel_title_qss())
+        self._error_log.apply_theme()
         self._img_label.setStyleSheet(
             "border: none; background: %s;" % style.COLOR_BACKGROUND
         )
@@ -2920,7 +3036,7 @@ class _PreviewPanel(QWidget):
 
     def set_image(self, image: QImage) -> None:
         self._raw_image = image
-        self._error_label.hide()
+        self._error_log.hide()
         self._notice.hide()
         self._img_label.show()
         self._render(image)
@@ -2953,19 +3069,19 @@ class _PreviewPanel(QWidget):
     def set_error(self, error: str) -> None:
         self._raw_image = None
         self._img_label.clear()
-        self._img_label.show()
+        self._img_label.hide()
         self._notice.hide()
-        self._error_label.setText(error[:400])
-        self._error_label.show()
+        self._error_log.show()
+        self._error_log.set_log(error)
 
     def show_no_latex(self) -> None:
         """Show the centered, light "LaTeX not found" notice in place of the
         preview — the missing-`pdflatex` state, with OS-specific install guidance.
-        Replaces both the red error label and the old startup warning dialog."""
+        Replaces both the error log and the old startup warning dialog."""
         self._raw_image = None
         self._img_label.clear()
         self._img_label.hide()        # hand the whole area to the centred notice
-        self._error_label.hide()
+        self._error_log.hide()
         self._notice_text.setText(self._no_latex_html())
         self._notice.show()
 
@@ -2990,5 +3106,5 @@ class _PreviewPanel(QWidget):
         self._raw_image = None
         self._img_label.clear()
         self._img_label.show()
-        self._error_label.hide()
+        self._error_log.hide()
         self._notice.hide()

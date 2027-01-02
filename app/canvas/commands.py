@@ -53,6 +53,7 @@ from app.schematic.model import (
     route_pin_aware,
     simplify_points,
     snap_point,
+    wire_crossings,
 )
 
 # The wire-reshape rules shared with the drag previews live in the Qt-free
@@ -317,7 +318,10 @@ class PlaceCommand(Command):
     def do(self, schematic: Schematic) -> None:
         # Insert a fresh copy so the live model and our stored template never
         # alias the same object.
-        schematic.components.append(copy.deepcopy(self._component))
+        placed = copy.deepcopy(self._component)
+        from app.components.controls import effective_style
+        placed.document_style = effective_style(schematic.symbol_style)
+        schematic.components.append(placed)
 
     def undo(self, schematic: Schematic) -> None:
         schematic.components[:] = [
@@ -1361,16 +1365,56 @@ class EditCommand(Command):
         self._new_options = new_options
         # If old_options is not supplied, it is captured on first do().
         self._old_options: str | None = old_options
+        self._orig_wires = {}
 
     def do(self, schematic: Schematic) -> None:
         comp = _find_component(schematic, self._component_id)
         if self._old_options is None:
             self._old_options = comp.options
+        before = _component_pin_positions(comp)
         comp.options = self._new_options
+        moved = {point_key(old): new for old, new in zip(before, _component_pin_positions(comp))
+                 if old != new}
+        if moved:
+            _follow_pins(schematic, moved, self._orig_wires)
 
     def undo(self, schematic: Schematic) -> None:
         comp = _find_component(schematic, self._component_id)
         comp.options = self._old_options or ""
+        _restore_followed_wires(schematic, self._orig_wires)
+
+
+class SetNativeSymbolCommand(Command):
+    """Apply a measured configuration and follow surviving pins by name."""
+
+    label = "Configure symbol"
+
+    def __init__(self, comp, native):
+        self._id = comp.id
+        self._old = comp.native
+        self._new = native
+        self._wires = {}
+
+    def do(self, schematic: Schematic) -> None:
+        from app.components.library import resolved_pins, _pin_anchor_map
+
+        comp = _find_component(schematic, self._id)
+
+        def positions():
+            anchors = _pin_anchor_map(comp)
+            return {anchors.get(pin.name) or pin.name: pos
+                    for pin, pos in zip(resolved_pins(comp), _component_pin_positions(comp))}
+
+        before = positions()
+        comp.native = self._new
+        after = positions()
+        moved = {point_key(pos): after.get(name, snap_point(pos))
+                 for name, pos in before.items() if after.get(name) != pos}
+        _follow_pins(schematic, moved, self._wires)
+
+    def undo(self, schematic: Schematic) -> None:
+        _find_component(schematic, self._id).native = self._old
+        _restore_followed_wires(schematic, self._wires)
 
 
 class EditComponentSettingCommand(Command):
@@ -1807,6 +1851,9 @@ def _follow_pins(
     affected wire is re-routed (:func:`_refollow_wire_end`) and its pristine
     original is captured into *orig_wires* (for exact undo). A wire that collapses
     to a single point is removed (its original is still in *orig_wires*)."""
+    from app.schematic.validate import wire_point_validator
+
+    valid_point = wire_point_validator(schematic)
     to_remove: list[str] = []
     for wire in schematic.wires:
         pts = wire.points
@@ -1816,6 +1863,12 @@ def _follow_pins(
         end_new = old_to_new.get(point_key(pts[-1]))
         if start_new is None and end_new is None:
             continue
+        # A free endpoint may have used the old pin's alignment line. Keep
+        # other pins and still-valid endpoints exactly where they were.
+        if start_new is None and not valid_point(pts[0]):
+            start_new = snap_point(pts[0])
+        if end_new is None and not valid_point(pts[-1]):
+            end_new = snap_point(pts[-1])
         if wire.id not in orig_wires:
             orig_wires[wire.id] = copy.deepcopy(wire)
         new_pts = list(pts)
@@ -1918,6 +1971,21 @@ class SetLineStyleCommand(Command):
         comp.line_style = self._old_style
 
 
+class SetWireColorCommand(Command):
+    label = "Set Wire Color"
+
+    def __init__(self, wire: Wire, color: str) -> None:
+        self._id = wire.id
+        self._old = wire.line_color
+        self._new = color
+
+    def do(self, schematic: Schematic) -> None:
+        _set_wire_attr(schematic, self._id, "line_color", self._new)
+
+    def undo(self, schematic: Schematic) -> None:
+        _set_wire_attr(schematic, self._id, "line_color", self._old)
+
+
 class SetWireLineStyleCommand(Command):
     """Set line_style on a Wire."""
 
@@ -1984,6 +2052,25 @@ class SetWireNoTerminationDotsCommand(Command):
 
     def undo(self, schematic: Schematic) -> None:
         _set_wire_attr(schematic, self._wire_id, "no_termination_dots", self._old_value)
+
+
+class SetCrossingCommand(Command):
+    label = "Set crossing"
+
+    def __init__(self, key, new, old):
+        self.key, self.new, self.old = key, new, old
+
+    def _apply(self, schematic, value):
+        if value:
+            schematic.crossing_modes[self.key] = value
+        else:
+            schematic.crossing_modes.pop(self.key, None)
+
+    def do(self, schematic):
+        self._apply(schematic, self.new)
+
+    def undo(self, schematic):
+        self._apply(schematic, self.old)
 
 
 class SetWireHopModeCommand(Command):
@@ -2423,6 +2510,7 @@ class SetDocumentPropertiesCommand(Command):
         self._old_junctions = old_mark_junctions
         self._new_diode = new_diode_scale
         self._old_diode = old_diode_scale
+        self._style_wires = {}
 
     def do(self, schematic: Schematic) -> None:
         if self._new_voltage != self._old_voltage:
@@ -2434,7 +2522,20 @@ class SetDocumentPropertiesCommand(Command):
         if self._new_preamble is not None and self._new_preamble != self._old_preamble:
             schematic.preamble = self._new_preamble
         if self._new_symbol_style is not None and self._new_symbol_style != self._old_symbol_style:
+            from app.components.library import resolved_pins
+            old_pins = [(comp, dict(zip((p.name for p in resolved_pins(comp)), _component_pin_positions(comp))))
+                        for comp in schematic.components]
             schematic.symbol_style = dict(self._new_symbol_style)
+            schematic.bind_symbol_style()
+            moved = {}
+            for comp, before in old_pins:
+                after = dict(zip((p.name for p in resolved_pins(comp)), _component_pin_positions(comp)))
+                for name, old in before.items():
+                    new = after.get(name, snap_point(old))
+                    if old != new:
+                        moved[point_key(old)] = new
+            if moved:
+                _follow_pins(schematic, moved, self._style_wires)
         if self._new_marks is not None and self._new_marks != self._old_marks:
             schematic.mark_unconnected_pins = self._new_marks
         if self._new_hops is not None and self._new_hops != self._old_hops:
@@ -2457,6 +2558,8 @@ class SetDocumentPropertiesCommand(Command):
             schematic.preamble = self._old_preamble
         if self._new_symbol_style is not None and self._new_symbol_style != self._old_symbol_style:
             schematic.symbol_style = dict(self._old_symbol_style)
+            schematic.bind_symbol_style()
+            _restore_followed_wires(schematic, self._style_wires)
         if self._new_marks is not None and self._new_marks != self._old_marks:
             schematic.mark_unconnected_pins = self._old_marks
         if self._new_hops is not None and self._new_hops != self._old_hops:
@@ -2598,6 +2701,17 @@ class UndoStack:
         # the saved state — it becomes unreachable.
         if self._save_point is not None and self._save_point > len(self._undo):
             self._save_point = None
+        # Retire overrides only after the complete edit, never during a drag
+        # preview or a partial batch. Undo restores the original crossings.
+        modes = self._schematic.crossing_modes
+        if modes:
+            active = {hop.key for hop in wire_crossings(self._schematic)}
+            removed = [SetCrossingCommand(key, "", mode) for key, mode in modes.items()
+                       if key not in active]
+            if removed:
+                for change in removed:
+                    change.do(self._schematic)
+                command = MacroCommand([command, *removed], label=command.label)
         self._undo.append(command)
         self._redo.clear()
 

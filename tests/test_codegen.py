@@ -2486,6 +2486,8 @@ def test_annotated_symbol_fill_stays_inside_body(tmp_path, voltage_style) -> Non
     def render(options):
         part = _comp("generic", options=options)
         part.line_color, part.fill_color = "red", "yellow"
+        # The pixel mask below measures saturated yellow, so request opaque fill.
+        part.fill_opacity = 1.0
         schematic = _schematic(part)
         schematic.voltage_style = voltage_style
         src = generate(schematic, y_flip=True)
@@ -2714,7 +2716,6 @@ def test_tikz_rgb_color_round_trips_and_clamps() -> None:
     assert parse_tikz_rgb_color("red!20") is None
 
 
-
 @pytest.mark.parametrize("kind, rotation, want", [
     # "upright" text (CircuiTikZ already uprights it): y at 0°/180°, x at 90°/270°/45°
     ("flipflop D", 0, "y"), ("flipflop D", 180, "y"), ("flipflop D", 90, "x"),
@@ -2929,6 +2930,12 @@ def test_label_color_wraps_path_label_values() -> None:
     assert r"v^={\textcolor{blue}{$V$}}" in src
 
 
+def test_label_color_wraps_si_annotation_as_a_quantity() -> None:
+    resistor = _comp("R", options=r"l=$R_1$, a=100 <\ohm>")
+    resistor.label_color = "red"
+    assert r"a={\textcolor{red}{\qty{100}{\ohm}}}" in generate(_schematic(resistor))
+
+
 def test_label_color_replaces_the_inherited_node_text_colour() -> None:
     comp = _comp("vcc", mirror=True, node_text="$V_{cc}$", options="color=blue")
     comp.label_color = "red"
@@ -2990,6 +2997,7 @@ def test_rect_fill_opacity_only_with_a_fill() -> None:
     assert "fill opacity=0.4" in generate(_schematic(_rect(fill_color="yellow", fill_opacity=0.4)))
     assert "fill opacity" not in generate(_schematic(_rect(fill_opacity=0.4)))
     assert "fill opacity" not in generate(_schematic(_rect(fill_color="yellow")))
+    assert "fill opacity" not in generate(_schematic(_rect(fill_color="yellow", fill_opacity=1)))
 
 
 def test_resistor_options_are_emitted_only_when_changed() -> None:
@@ -3015,6 +3023,26 @@ def test_resistor_options_ignored_on_other_kinds() -> None:
     cap.params = {"resistor_width": 1500, "resistor_zigs": 5}
     src = generate(_schematic(cap))
     assert "resistors/" not in src
+
+
+@pytest.mark.parametrize("flip,angle", [(False, 45), (True, -45)])
+def test_diagonal_crossing_uses_rotated_anchors(flip, angle):
+    a = _wire([(0, 4), (4, 0)])
+    b = _wire([(0, 0), (4, 4)])
+    src = generate(_schematic(wires=(a, b)), mark_line_hops=True, y_flip=flip)
+    assert f"jump crossing, rotate={angle}" in src
+    assert "(xing0.west) (xing0.east)" in src
+    first, last = ("south", "north") if flip else ("north", "south")
+    assert f"(xing0.{first}) (xing0.{last})" in src
+
+
+def test_mixed_crossing_keeps_horizontal_arm_on_its_axis():
+    a = _wire([(0, 2), (4, 2)])
+    b = _wire([(0, 0), (4, 4)])
+    src = generate(_schematic(wires=(a, b)), mark_line_hops=True)
+    assert " arc[start angle=" in src
+    assert "(0,2) -- (1.93,2) (1.958,2) -- (4,2)" in src
+    assert "xing0" not in src
 
 
 def test_text_bounds_definition_only_with_inline_node_text() -> None:

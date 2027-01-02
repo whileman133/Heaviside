@@ -18,6 +18,21 @@ import re
 _DEFAULT_LINE_WIDTH = 0.4  # pt — matches the TikZ default and Component.line_width
 
 
+def paired_input(key: str, before: str, after: str, selected: str) -> tuple[str, int] | None:
+    """Return replacement text and the caret adjustment from the end of the edit."""
+    if key not in ("$", "{", "}") or before.endswith("\\"):
+        return None
+    if selected:
+        if key == "}":
+            return None
+        return key + selected + ("}" if key == "{" else key), 0
+    if key != "{" and after.startswith(key):
+        return "", 1
+    if key == "}":
+        return None
+    return ("{}" if key == "{" else "$$"), -1
+
+
 def split_top_level(options: str) -> list[str]:
     r"""Split an option string on commas not inside ``$...$`` / ``{...}`` or escaped.
 
@@ -186,9 +201,39 @@ def parse_tikz_rgb_color(value: str) -> tuple[int, int, int] | None:
     return rgb if all(c <= 255 for c in rgb) else None  # type: ignore[return-value]
 
 
+def symbol_fill_color(color: str, opacity: float) -> str:
+    """Mix a CircuiTikZ body fill with white. Path symbols ignore fill opacity."""
+    if not color or opacity == 1:
+        return color
+    rgb = parse_tikz_rgb_color(color)
+    if rgb is not None:
+        return tikz_rgb_color(*(round(255 - (255 - v) * opacity) for v in rgb))
+    base, _, tint = color.partition("!")
+    if tint:
+        try:
+            return f"{base}!{float(tint) * opacity:g}"
+        except ValueError:
+            # An existing xcolor mix can be extended with a final white mix.
+            return f"{color}!{opacity * 100:g}!white"
+    return f"{base}!{opacity * 100:g}"
+
+
+def dash_lengths(style: str) -> list[float]:
+    """Return the on/off lengths in pt for a simple TikZ dash pattern."""
+    if not style.startswith("dash pattern="):
+        return []
+    pattern = style.removeprefix("dash pattern=").strip()
+    pairs = re.findall(r"on\s+(\d+(?:\.\d+)?)pt\s+off\s+(\d+(?:\.\d+)?)pt", pattern)
+    if not pairs or re.sub(r"on\s+\d+(?:\.\d+)?pt\s+off\s+\d+(?:\.\d+)?pt", "", pattern).strip():
+        return []
+    values = [float(n) for pair in pairs for n in pair]
+    return values if all(0 < n <= 1000 for n in values) else []
+
+
 def compose_style_options(
     *,
     fill_color: str = "",
+    fill_opacity: float = 1.0,
     line_width: float = _DEFAULT_LINE_WIDTH,
     line_style: str = "",
     line_color: str = "",
@@ -215,6 +260,8 @@ def compose_style_options(
         parts.append(f"draw={line_color}")
     if fill_color:
         parts.append(f"fill={fill_color}")
+        if fill_opacity != 1:
+            parts.append(f"fill opacity={fill_opacity:g}")
     return ", ".join(parts)
 
 
@@ -230,6 +277,59 @@ def color_label(text: str, color: str) -> str:
     else:
         return text
     return rf"\textcolor{color_group}{{{text}}}"
+
+
+def option_values(options: str) -> dict[str, str]:
+    """Read top-level keys without interpreting commas inside math or groups."""
+    values = {}
+    for entry in split_top_level(options):
+        key, _, value = entry.partition("=")
+        if key.strip():
+            values[key.strip()] = value.strip()
+    return values
+
+
+def replace_options(options: str, edits: dict[str, str | None]) -> str:
+    """Replace only the requested keys. None removes a key, empty adds a flag."""
+    entries = [entry.strip() for entry in split_top_level(options)
+               if entry.strip() and entry.partition("=")[0].strip() not in edits]
+    for key, value in edits.items():
+        if value is not None:
+            entries.append(f"{key}={value}" if value else key)
+    return ", ".join(entries)
+
+
+def shortstack_lines(value: str) -> list[str]:
+    """Recognize a complete, optionally grouped LaTeX shortstack."""
+    value = value.strip()
+    if _is_single_brace_group(value):
+        value = value[1:-1].strip()
+    match = re.fullmatch(r"\\shortstack(?:\[[lcr]\])?\s*(\{.*\})", value, re.DOTALL)
+    if not match or not _is_single_brace_group(match[1]):
+        return []
+    return match[1][1:-1].split(r"\\")
+
+
+def stacked_lines(value: str) -> tuple[str, str] | None:
+    if _is_single_brace_group(value):
+        value = value[1:-1]
+    first, separator, second = value.partition(" and ")
+    return (first, second) if separator else None
+
+
+def rectangle_lines(text: str, color: str = "") -> str:
+    """Preserve empty lines and prevent a leading '[' becoming a line spacing option."""
+    return r"\\{}".join(color_label(balance_braces(line), color) or r"\strut"
+                        for line in text.splitlines())
+
+
+def quantity_label(value: str) -> str:
+    """Convert a CircuiTikZ quantity to a standalone siunitx label."""
+    match = re.fullmatch(r"([+-]?[\d.eE+-]+)\s*<(\\[a-zA-Z\\]+)>", value)
+    if not match:
+        return value
+    number, unit = match.groups()
+    return rf"\qty{{{number}}}{{{unit}}}"
 
 
 def center_stacked_labels(options: str) -> str:
@@ -256,13 +356,23 @@ def center_stacked_labels(options: str) -> str:
 def color_path_labels(options: str, color: str) -> str:
     if not color:
         return options
+    from app.components.controls import SLOT_STYLES, slot_style
+
     result = []
+    values = option_values(options)
     for option in split_top_level(options):
         key, eq, value = option.partition("=")
         key, value = key.strip(), value.strip()
-        if eq and value and key.rstrip("^_<>") in {"l", "v", "i", "a", "t", "f"}:
+        if key and key[0] in SLOT_STYLES and {"text", "color"} & slot_style(values, key[0]).keys():
+            result.append(option.strip())
+        elif eq and key.rstrip("^_") in {"l2", "a2"} and (lines := stacked_lines(value)):
+            first, second = (color_label(line, color) for line in lines)
+            result.append(f"{key}={{{first} and {second}}}")
+        elif eq and value and key.rstrip("^_<>") in {"l", "v", "i", "a", "t", "f"}:
             if _is_single_brace_group(value):
                 value = value[1:-1]
+            # CircuiTikZ only parses the angle-bracket syntax at the top level.
+            value = quantity_label(value)
             result.append(f"{key}={{{color_label(value, color)}}}")
         elif option.strip():
             result.append(option.strip())

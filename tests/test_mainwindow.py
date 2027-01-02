@@ -265,6 +265,45 @@ def test_document_panel_writes_styles_live():
     assert changed == [True]   # refresh does not re-emit
 
 
+def test_panel_visibility_and_f11_restore(tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    win = _win(tmp_path)
+    try:
+        win.show()
+        win.activateWindow()
+        _app.processEvents()
+        actions = win._panel_actions
+        actions["CircuiTikZ source"].trigger()
+        assert win._source_panel.isHidden()
+        assert not win._bottom_strip.isHidden()
+        _app.clipboard().clear()
+        QTest.keyClick(win, Qt.Key_C, Qt.ControlModifier | Qt.AltModifier)
+        assert _app.clipboard().text() == win._source_panel._text.toPlainText()
+        actions["LaTeX preview"].trigger()
+        assert win._bottom_strip.isHidden()
+        actions["LaTeX preview"].trigger()
+        assert not win._bottom_strip.isHidden()
+
+        QTest.keyClick(win, Qt.Key_F11)
+        assert all(panel.isHidden() for panel in win._panel_widgets.values())
+        assert win._bottom_strip.isHidden()
+        assert win._wiring_bar.isHidden()
+        QTest.keyClick(win, Qt.Key_F11)
+        assert win._source_panel.isHidden()
+        assert not win._preview_panel.isHidden()
+        assert not win._palette.isHidden()
+        assert not win._inspector_tabs.isHidden()
+        actions["Component palette"].trigger()
+        assert win._palette.isHidden()
+        QTest.keyClick(win, Qt.Key_F, Qt.ControlModifier)
+        assert not win._palette.isHidden()
+        assert win._palette._search.hasFocus()
+    finally:
+        win.close()
+
+
 def test_inspector_tabs_switch_with_selection(tmp_path):
     """The inspector surfaces the Document tab when nothing is selected and the
     Properties tab when something is (the Document tab replaced the old dialog)."""
@@ -761,7 +800,7 @@ def test_preview_panel_no_latex_notice_is_exclusive_state(tmp_path):
     panel.show_no_latex()
     assert panel._notice.isHidden() is False
     assert panel._img_label.isHidden() is True
-    assert panel._error_label.isHidden() is True
+    assert panel._error_log.isHidden() is True
     assert "pdflatex" in panel._notice_text.text()
 
     img = QImage(4, 4, QImage.Format_ARGB32)
@@ -771,8 +810,52 @@ def test_preview_panel_no_latex_notice_is_exclusive_state(tmp_path):
     assert panel._notice.isHidden() is True
 
     panel.set_error("boom")
-    assert panel._error_label.isHidden() is False
+    assert panel._error_log.isHidden() is False
+    assert panel._img_label.isHidden() is True
     assert panel._notice.isHidden() is True
+
+
+def test_preview_error_log_scrolls_and_copies_full_text():
+    panel = mw._PreviewPanel()
+    panel.resize(400, 250)
+    panel.show()
+    log = "Loaded package\n" * 100 + "! Undefined control sequence.\n" + "long line " * 120
+    panel.set_error(log)
+    _app.processEvents()
+    editor = panel._error_log.text
+    assert editor.isReadOnly()
+    assert editor.toPlainText() == log
+    assert editor.verticalScrollBar().maximum() > 0
+    assert editor.horizontalScrollBar().maximum() > 0
+    assert editor.textCursor().block().text().startswith("!")
+    editor.selectAll()
+    panel._error_log.copy_button.click()
+    assert _app.clipboard().text() == log
+    panel.clear()
+    assert panel._error_log.isHidden()
+    panel.close()
+
+
+def test_failed_export_shows_complete_log(tmp_path, monkeypatch):
+    from app.ui.errorlog import ErrorLog
+
+    win = _win(tmp_path)
+    log = "Compiler output\n" * 150 + "! Last diagnostic"
+
+    def fail(_tex):
+        raise mw.CompileError("Compilation failed", log=log)
+
+    def inspect_dialog(dialog):
+        view = dialog.findChild(ErrorLog)
+        assert view.text.toPlainText() == "Compilation failed\n\n" + log
+        view.copy_button.click()
+        return mw.QDialog.Rejected
+
+    monkeypatch.setattr(mw, "compile_tex", fail)
+    monkeypatch.setattr(mw.QDialog, "exec", inspect_dialog)
+    assert win._compile_to_pdf() is None
+    assert _app.clipboard().text().endswith(log)
+    win.close()
 
 
 def test_auto_compile_shows_no_latex_notice_and_skips_worker(tmp_path, monkeypatch):
@@ -825,6 +908,52 @@ def test_disabled_toolbar_icon_uses_muted_ink_not_palette():
     finally:
         qapp.setPalette(saved)
         theme.set_dark(False)
+
+
+def test_open_recent_button_reopens_saved_schematics(tmp_path, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QToolButton
+
+    win = _win(tmp_path)
+    _all_auto_export_off(win)
+    first = tmp_path / "A & B.hv"
+    second = tmp_path / "second.hv"
+    assert win._do_save(first)
+    assert win._do_save(second)
+    win.close()
+
+    win = _win(tmp_path)
+    win.show()
+    button = win._recent_button
+    menu = button.menu()
+    assert button.text() == "Open Recent"
+    assert button.popupMode() == QToolButton.InstantPopup
+    assert menu is win._recent_menu
+    QTimer.singleShot(0, menu.close)
+    button.click()
+    assert [a.data() for a in menu.actions()] == [second, first]
+    assert "A && B.hv" in menu.actions()[1].text()
+
+    win._modified = True
+    monkeypatch.setattr(mw.QMessageBox, "question", lambda *args: mw.QMessageBox.Cancel)
+    menu.actions()[1].trigger()
+    assert win._current_path is None
+    assert win._prefs.recent_files == [second, first]
+    monkeypatch.setattr(mw.QMessageBox, "question", lambda *args: mw.QMessageBox.Discard)
+    menu.actions()[1].trigger()
+    assert win._current_path == first
+    assert win._prefs.recent_files == [first, second]
+    win.close()
+
+
+def test_recent_menu_empty_and_failed_open(tmp_path, monkeypatch):
+    win = _win(tmp_path)
+    win._populate_recent_menu()
+    assert not win._recent_menu.actions()[0].isEnabled()
+    monkeypatch.setattr(mw.QMessageBox, "critical", lambda *args: None)
+    assert not win.load_path(tmp_path / "missing.hv")
+    assert not win._prefs.recent_files
+    win.close()
 
 
 def test_load_path_opens_a_schematic(tmp_path):
@@ -1392,6 +1521,30 @@ def test_paste_action_starts_cursor_follow_placement(tmp_path):
     assert len(scene._schematic.components) == before  # nothing committed until a click
 
 
+def test_open_dialog_uses_default_open_directory_with_missing_folder_fallback(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+
+    win = _win(tmp_path)
+    win._prefs.default_save_directory = str(tmp_path)
+    folder = tmp_path / "Projects"
+    folder.mkdir()
+    win._prefs.default_open_directory = str(folder)
+    paths = []
+
+    def cancel(_parent, _title, directory, _filter):
+        paths.append(directory)
+        return "", ""
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", cancel)
+    win._on_open()
+    folder.rmdir()
+    win._on_open()
+    win._prefs.default_open_directory = ""
+    win._on_open()
+    assert paths == [str(folder), "", ""]
+    win.close()
+
+
 def test_default_save_directory_routes_dialogs_but_not_automatic_export(tmp_path, monkeypatch):
     """The preference only seeds the file dialogs. Automatic exports stay beside
     the schematic, so an \\includegraphics next to it keeps updating and two
@@ -1419,6 +1572,46 @@ def test_default_save_directory_routes_dialogs_but_not_automatic_export(tmp_path
     assert not (folder / "chosen.tex").exists()
     assert win._current_path == tmp_path / "chosen.hv"
     win.close()
+
+
+def test_palette_and_inspector_resize_and_restore(tmp_path):
+    from PySide6.QtWidgets import QSplitter, QToolButton
+    from app.ui.properties import OptionsSection
+
+    win = _win(tmp_path)
+    win.resize(1400, 850)
+    win.show()
+    try:
+        _app.processEvents()
+        split = win._palette_split
+        split.setSizes([0, 1400])
+        assert split.sizes()[0] == 0
+        win._show_palette()
+        assert split.sizes()[0] > 0
+        split.setSizes([440, 960])
+        _app.processEvents()
+        assert win._palette.width() > 340
+        inspector = win._inspector_tabs.parentWidget()
+        assert isinstance(inspector, QSplitter)
+        inspector.setSizes([500, 420])
+        _app.processEvents()
+        assert win._doc_props.width() > 350
+        part = win._scene.place_component("R", (0, 0))
+        win._props.show_component(part.id)
+        win._inspector_tabs.setCurrentWidget(win._props)
+        _app.processEvents()
+        assert win._props.width() > 350
+        section = win._props.findChild(OptionsSection)
+        section._fields["l"].setText("$" + "X" * 80 + "$")
+        section.flush_pending_edits()
+        _app.processEvents()
+        buttons = section.findChildren(QToolButton)
+        assert len(buttons) == 5
+        assert all(button.isVisible() and button.visibleRegion().boundingRect() == button.rect()
+                   for button in buttons)
+    finally:
+        win._preview_worker.shutdown()
+        win.hide()
 
 
 # ---------------------------------------------------------------------------
@@ -1511,3 +1704,24 @@ def test_auto_export_without_latex_draws_the_images(no_latex_win, tmp_path, monk
     _wait_auto_export(win)
     message = win._status_compile.text()
     assert "demo.png" in message and "pdflatex not found" in message
+
+
+@pytest.mark.parametrize("field", ["definition", "ctikzset", "extra_options"])
+@pytest.mark.parametrize("configured", [False, True])
+def test_warn_about_custom_and_configured_latex(tmp_path, field, configured):
+    win = _win(tmp_path)
+    try:
+        spec = _custom_spec()
+        doc = win._scene.schematic
+        if configured:
+            win._scene.place_component("transformer", (2, 2))
+            doc.components[-1].native = spec
+        else:
+            doc.custom_components[spec.name] = spec
+        assert not win._warn_dangerous_latex(doc)
+        command = r"\input{outside}"
+        setattr(spec, field, [command] if field == "ctikzset" else command)
+        assert win._warn_dangerous_latex(doc)
+        win._latex_warning_box.close()
+    finally:
+        win._preview_worker.shutdown()

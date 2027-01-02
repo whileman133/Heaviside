@@ -40,6 +40,7 @@ def _builtin_math():
 
 def _document(kind: str = "resistor", **fields) -> Schematic:
     scene = SchematicScene()
+    scene.auto_number_passives = False
     scene.place_component(kind, (3.0, 3.0))
     for name, value in fields.items():
         setattr(scene.schematic.components[-1], name, value)
@@ -159,7 +160,7 @@ def test_wires_and_rect_text_are_drawn() -> None:
     ("$R_1$", False), (r"10\,k$\Omega$", False), (r"$\frac{1}{s}$", False),
     (r"{\,}", False), (r"\$5", False),
     (r"\SI{10}{\kilo\ohm}", True), (r"$\myresistance$", True),
-    (r"\shortstack{$C_1$\\10\,nF}", True), ("$x", True),
+    (r"\shortstack{$C_1$\\10\,nF}", False), ("$x", True),
 ])
 def test_labels_that_need_latex_are_reported(label, needs_latex) -> None:
     figure = CanvasFigure(_document(options=f"l={{{label}}}"))

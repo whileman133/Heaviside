@@ -362,7 +362,11 @@ def _bipole_entry(c: dict, pool: list[str], conditional: set[str]) -> dict:
     pins = [{"name": "in", "offset": [0.0, 0.0], "anchor": None},
             {"name": "out", "offset": [2.0, 0.0], "anchor": None}]
     for n, (x, y) in _bipole_extras(c, pool, conditional):
-        pins.append({"name": n, "offset": [x, y], "anchor": None})
+        # A named body contact may share an anchor name with an axial endpoint.
+        # Keep the two distinct so wires follow the correct contact on resize.
+        duplicate = n in ("in", "out")
+        pins.append({"name": "body " + n if duplicate else n, "offset": [x, y],
+                     "anchor": n if duplicate else None})
     return {
         "display_name": sm._demacro(c["description"]) or c["keyword"],
         "category": _category(c), "emission": "path", "tikz": c["keyword"],
@@ -1002,6 +1006,31 @@ def _circuitikz_version() -> str | None:
         return None
 
 
+def add_standalone_symbols(geometry, components, origin):
+    """Capture nodes introduced separately from the original measured library."""
+    for kind in ("ac symbol", "dc symbol", "matube"):
+        anchors = ["anode 1", "anode 2", "anode 3", "cathode", "control"] if kind == "matube" else []
+        body = (r"\useasboundingbox (-3,-3) rectangle (3,3);" + "\n"
+                + rf"\node[{kind}] (X) at (0,0) {{}};")
+        svg, log = render.render_svg(body, anchors=[*anchors, "text"])
+        if any(line.startswith("!") for line in log.splitlines()):
+            raise render.RenderError("Could not capture " + kind, log)
+        geo = render.parse_geometry(svg)
+        pins = [{"name": "in", "offset": [0.0, 0.0], "anchor": None}]
+        measured = render._parse_anchors(log)
+        if anchors:
+            pins = [{"name": name, "anchor": name, "offset": list(measured[name])} for name in anchors]
+        components[kind] = {
+            "display_name": "Multi-anode tube" if anchors else kind[:2].upper() + " symbol",
+            "category": "Tubes" if anchors else "Misc",
+            "tikz": kind, "emission": "node", "pins": pins,
+            "text_anchor": list(measured["text"]),
+            "bbox": gen.compute_bbox(geo, origin, pins),
+            "ctikz_version": render.circuitikz_version(log),
+        }
+        geometry[lib.geometry_key(kind)] = geo
+
+
 def write_generated(geometry: dict, components: dict, origin: tuple,
                     version: str | None) -> None:
     """Write the generated library in the same on-disk format as the curated files."""
@@ -1103,6 +1132,9 @@ def main() -> int:
     print("Rendering (slow)…", file=sys.stderr)
     geometry, components, origin = build(comps, pool, conditional,
                                          log=lambda m: print(m, file=sys.stderr))
+    if not args.only:
+        add_standalone_symbols(geometry, components, origin)
+        geometry = dict(sorted(geometry.items()))
     add_inline_text(components)
     write_generated(geometry, components, origin, _circuitikz_version())
     print(f"Wrote {len(components)} components to {OUT_DIR}/.", file=sys.stderr)

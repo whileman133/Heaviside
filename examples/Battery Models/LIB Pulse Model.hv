@@ -1,5 +1,5 @@
 {
-  "version": "0.15",
+  "version": "0.19",
   "name": "untitled",
   "config": {
     "voltage_style": "american",
@@ -28,7 +28,8 @@
       "label_offset": [
         -366.71875,
         126.0
-      ]
+      ],
+      "fill_opacity": 0.5
     },
     {
       "id": "190860cd-e636-4ba5-99b1-ee4bf0e3c6c4",
@@ -43,7 +44,8 @@
       "label_offset": [
         -363.140625,
         126.0
-      ]
+      ],
+      "fill_opacity": 0.5
     },
     {
       "id": "7774a394-054f-45bd-a0a3-4a39f691acaa",
@@ -58,7 +60,8 @@
       "label_offset": [
         36.0,
         -39.0
-      ]
+      ],
+      "fill_opacity": 0.5
     },
     {
       "id": "4ac2d6c8-38f6-4507-b74e-3cf322e7bacb",
@@ -73,7 +76,8 @@
       "label_offset": [
         36.0,
         43.5
-      ]
+      ],
+      "fill_opacity": 0.5
     },
     {
       "id": "6e0dbebd-1577-4843-8f53-ea2ff5c86cca",
@@ -84,7 +88,8 @@
       ],
       "rotation": 0,
       "mirror": false,
-      "options": "l=$1/\\bar{\\sigma}^\\mathrm{n}$"
+      "options": "l=$1/\\bar{\\sigma}^\\mathrm{n}$",
+      "fill_opacity": 0.5
     },
     {
       "id": "cfbbd1e4-44bd-46bb-b8be-5dd03c1a8448",
@@ -99,7 +104,8 @@
       "label_offset": [
         -86.7734375,
         21.0
-      ]
+      ],
+      "fill_opacity": 0.5
     },
     {
       "id": "8f76a1a7-3a6f-480f-8338-2a947e3e5e05",
@@ -114,7 +120,8 @@
       "label_offset": [
         -86.1328125,
         21.0
-      ]
+      ],
+      "fill_opacity": 0.5
     },
     {
       "id": "8d51bc25-5224-4751-9bf5-f35b6f9358c0",
@@ -125,7 +132,8 @@
       ],
       "rotation": 0,
       "mirror": false,
-      "options": "l=$1/\\bar{\\sigma}^\\mathrm{p}$"
+      "options": "l=$1/\\bar{\\sigma}^\\mathrm{p}$",
+      "fill_opacity": 0.5
     },
     {
       "id": "35f46a0d-a99c-4042-b98b-0846746d4012",
@@ -140,7 +148,8 @@
       "label_offset": [
         -87.0390625,
         21.0
-      ]
+      ],
+      "fill_opacity": 0.5
     },
     {
       "id": "4beb05b1-8afb-4899-94c3-b235755a1b8a",
@@ -151,7 +160,8 @@
       ],
       "rotation": 0,
       "mirror": false,
-      "options": ""
+      "options": "",
+      "fill_opacity": 0.5
     },
     {
       "id": "03a6e19a-3703-40a2-bdb0-b85fc457a787",

@@ -107,12 +107,12 @@ def test_multi_select_edits_all_same_kind_components(_app):
 
     opt = next(s for s in panel._sections if isinstance(s, OptionsSection))
     assert opt._comp_ids == [a.id, b.id]
-    opt._field.setText("l=$R_x$")
+    opt._fields["l"].setText("$R_x$")
     opt._commit()
     assert all(c.options == "l=$R_x$" for c in scene.schematic.components)
 
     scene.undo()  # one step reverts both
-    assert all(c.options == "" for c in scene.schematic.components)
+    assert [c.options for c in scene.schematic.components] == ["l=$R_1$", "l=$R_2$"]
 
 
 def test_multi_select_mixed_kinds_edits_shared_properties(_app):
@@ -411,7 +411,7 @@ def test_unbind_flushes_pending_debounced_edit(_app):
     panel.show_component(comp.id)
 
     sec = next(s for s in panel._sections if isinstance(s, OptionsSection))
-    sec._field.setText("l=$R_{42}$")     # starts the 300 ms debounce timer
+    sec._fields["l"].setText("$R_{42}$")     # starts the 300 ms debounce timer
     assert sec._timer.isActive()
 
     panel.clear()                        # unbind before the timer fired
@@ -442,6 +442,7 @@ def test_node_text_section_edits_node_text_undoably(_app):
     from app.ui.properties import NodeTextSection, PropertiesPanel
 
     scene = SchematicScene()
+    scene.auto_number_passives = False
     comp = scene.place_component("npn", (2.0, 2.0))
     panel = PropertiesPanel()
     panel.set_scene(scene)
@@ -567,7 +568,7 @@ def test_panel_flush_pending_edits_commits_every_section(_app):
     panel.show_component(comp.id)
 
     sec = next(s for s in panel._sections if isinstance(s, OptionsSection))
-    sec._field.setText("l=$R_x$")
+    sec._fields["l"].setText("$R_x$")
     assert sec._timer.isActive()
     panel.flush_pending_edits()
     assert scene.schematic.components[0].options == "l=$R_x$"
@@ -605,16 +606,16 @@ def test_options_load_does_not_clobber_focused_field(_app):
     comp = scene.place_component("R", (2.0, 0.0))
     sec = OptionsSection()
     sec.bind(comp, scene)
-    sec._field.hasFocus = lambda: True           # simulate active typing
-    sec._field.setText("l=$R_{half-typed")
+    sec._fields["l"].hasFocus = lambda: True           # simulate active typing
+    sec._fields["l"].setText("$R_{half-typed")
     sec._timer.stop()                            # isolate the load behaviour
 
     sec._load(comp)                              # concurrent re-bind
-    assert sec._field.text() == "l=$R_{half-typed"
+    assert sec._fields["l"].text() == "$R_{half-typed"
 
-    sec._field.hasFocus = lambda: False          # focus left → load applies
+    sec._fields["l"].hasFocus = lambda: False          # focus left → load applies
     sec._load(comp)
-    assert sec._field.text() == comp.options
+    assert sec._fields["l"].text() == "$R_1$"
 
 
 def test_text_and_bipole_loads_guard_focus(_app):
@@ -1124,3 +1125,86 @@ def test_label_color_gap_and_rectangle_text_round_trip(_app, tmp_path):
     assert f"[shift={{(0.40cm,0cm)}}]node_{node.id[:8]}.east" in src
     assert rf"\textcolor{color}{{$V$}}" in src
     assert rf"l={{\textcolor{color}{{$4\Omega$}}}}" in src
+
+
+@pytest.mark.parametrize(("kind", "value", "expected"), [
+    ("R", "100", r"100 <\ohm>"),
+    ("capacitor", "68p", r"68 <\pF>"),
+    ("L", "2.2m", r"2.2 <\mH>"),
+    ("vR", "10k", r"10 <\kilo\ohm>"),
+    ("ecapacitor", "4.7µ", r"4.7 <\uF>"),
+    ("L", "$L_x$", "$L_x$"),
+])
+def test_passive_options_fields_preserve_modifiers_and_extras(_app, kind, value, expected):
+    from app.canvas.scene import SchematicScene
+    from app.ui.properties import OptionsSection
+
+    scene = SchematicScene()
+    comp = scene.place_component(kind, (0, 0), options="l_=$X$, v^=$V$, i<=$I$, dashed")
+    sec = OptionsSection()
+    sec.bind(comp, scene)
+    assert sec._fields["l"].text() == "$X$"
+    assert sec._field.text() == "dashed"
+    sec._fields["a"].setText(value)
+    sec._fields["v"].setText("$V_2$")
+    sec._fields["i"].setText("$I_2$")
+    sec.flush_pending_edits()
+    options = scene.schematic.components[0].options
+    assert "l_=$X$" in options and "v^=$V_2$" in options and "i<=$I_2$" in options
+    assert f"a={expected}" in options and "dashed" in options
+    scene.undo()
+    assert scene.schematic.components[0].options == comp.options
+
+
+def test_passive_multi_edit_and_math_pairing(_app):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from app.canvas.scene import SchematicScene
+    from app.ui.properties import OptionsSection
+
+    scene = SchematicScene()
+    parts = [scene.place_component("R", (0, y)) for y in (0, 2)]
+    sec = OptionsSection()
+    sec.bind_multi(parts, scene)
+    field = sec._fields["v"]
+    QTest.keyClick(field, Qt.Key_Dollar, Qt.ShiftModifier)
+    assert field.text() == "$$" and field.cursorPosition() == 1
+    QTest.keyClicks(field, "V")
+    QTest.keyClick(field, Qt.Key_Dollar, Qt.ShiftModifier)
+    assert field.text() == "$V$" and field.cursorPosition() == 3
+    sec._fields["a"].setText("100")
+    sec.flush_pending_edits()
+    assert [c.options for c in scene.schematic.components] == [
+        r"l=$R_1$, a=100 <\ohm>, v=$V$", r"l=$R_2$, a=100 <\ohm>, v=$V$",
+    ]
+    scene.undo()
+    assert [c.options for c in scene.schematic.components] == ["l=$R_1$", "l=$R_2$"]
+
+
+def test_twoport_and_source_fields(_app):
+    from app.ui.properties import OptionsSection
+    from app.canvas.scene import SchematicScene
+
+    scene = SchematicScene()
+    section = OptionsSection()
+    port = scene.place_component("twoport", (0, 0), options="l=$H$, dashed")
+    section.bind(port, scene)
+    section._twoport.setText("$z^{-1}$")
+    section.flush_pending_edits()
+    assert scene._component_by_id(port.id).options == "t=$z^{-1}$, l=$H$, dashed"
+    for kind, unit in (("american voltage source", "V"), ("european current source", "A")):
+        source = scene.place_component(kind, (4, 4))
+        section.bind(source, scene)
+        section._fields["a"].setText("6")
+        section.flush_pending_edits()
+        assert scene._component_by_id(source.id).options == rf"a=6 <\{unit}>"
+
+
+def test_wire_endpoint_math_and_braces(_app):
+    from PySide6.QtTest import QTest
+    from app.ui.properties import WireStyleSection
+
+    field = WireStyleSection()._start_label
+    QTest.keyClicks(field, "$x_{12}$")
+    assert field.text() == "$x_{12}$"
+    assert field.cursorPosition() == len(field.text())

@@ -8,7 +8,7 @@ ComponentDef; they are re-exported here for backwards-compatible imports.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from app.components.model import (  # re-export for backwards compat
@@ -49,6 +49,8 @@ class Wire:
 
     line_style: str = ""
     """Raw TikZ line-style tokens, e.g. ``"dashed"``; ``""`` = solid."""
+
+    line_color: str = ""
 
     line_width: float = 0.4
     """Line width in pt (TikZ default 0.4). Drawn proportionally on the canvas."""
@@ -210,9 +212,9 @@ class WireHop:
     A pure-geometry, derived decoration (never stored) produced by
     :func:`wire_crossings`. ``point`` is the crossing coordinate (GU);
     ``wire_id`` is the wire that hops (arcs over); ``orientation`` is that
-    wire's crossed-segment direction (``"h"`` or ``"v"``) and ``seg_index`` the
-    index of that segment's start vertex in the wire's ``points`` list. The bump
-    bulges perpendicular to ``orientation``.
+    wire's segment direction (horizontal, vertical or either diagonal) and
+    ``seg_index`` identifies its starting vertex in the wire's ``points`` list.
+    The bump bulges perpendicular to the segment.
     """
 
     point: tuple[float, float]
@@ -223,6 +225,30 @@ class WireHop:
     #: rendered as a CircuiTikZ ``jump crossing`` node). ``None`` only for hops
     #: constructed without it (older call sites/tests).
     crossed_wire_id: str | None = None
+    mode: str = "jump"
+    half_width: float = HOP_HALF_GU
+    vertical_color: str = ""
+    vertical_dash: str = ""
+    vertical_thickness: float = 1.0
+    crossed_orientation: str = ""
+    crossing_index: int = 0
+
+    @property
+    def oblique(self) -> bool:
+        return bool(self.crossed_orientation) and (
+            (self.orientation in "hv") != (self.crossed_orientation in "hv")
+        )
+
+    @property
+    def key(self) -> str:
+        """Stable across priority changes and independent of the chosen hopper."""
+        first, second = sorted((self.wire_id, self.crossed_wire_id or ""))
+        return f"{first}/{second}/{self.crossing_index}"
+
+    @property
+    def legacy_key(self) -> str:
+        first, second = sorted((self.wire_id, self.crossed_wire_id or ""))
+        return f"{first}/{second}/{self.point[0]:g},{self.point[1]:g}"
 
 
 @dataclass
@@ -299,6 +325,17 @@ class Schematic:
     # with no custom components (so pre-0.11 files are unchanged). Travels with the
     # .hv file (app.schematic.io, format 0.11).
     custom_components: dict[str, CustomComponentSpec] = field(default_factory=dict)
+
+    crossing_modes: dict[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.bind_symbol_style()
+
+    def bind_symbol_style(self) -> None:
+        from app.components.controls import effective_style
+        effective = effective_style(self.symbol_style)
+        for comp in self.components:
+            comp.document_style = effective
 
 
 #: Accepted values for the document voltage/current label styles.
@@ -839,10 +876,17 @@ def route_pin_aware(
     return route(a, b, forced if forced is not None else vfirst)
 
 
-def component_pin_positions(component: "Component") -> list[tuple[float, float]]:
+def _pin_world_position(component: Component, dx: float, dy: float) -> tuple[float, float]:
+    rx, ry = _rotate_mirror(dx, dy, component.rotation, component.mirror)
+    return component.position[0] + rx, component.position[1] + ry
+
+
+def component_pin_positions(
+    component: Component, *, custom_spec: CustomComponentSpec | None = None,
+) -> list[tuple[float, float]]:
     """Absolute (rotate-then-mirror) pin coordinates of *component*, in GU.
 
-    Pin offsets live in the registry relative to the component origin; this
+    Pin offsets come from the supplied document spec or the registry. This
     applies the same clockwise-rotate-then-horizontal-mirror transform the canvas
     ``QTransform`` and code generator use, so connectivity tests operate in
     schematic coordinates. Mirroring *after* rotation (a global Flip-X of the
@@ -851,6 +895,10 @@ def component_pin_positions(component: "Component") -> list[tuple[float, float]]
     90°/270°, detaching it from connected wires. Returns an empty list for an
     unknown kind.
     """
+    # During validation the active registry may belong to another document.
+    if custom_spec is not None:
+        return [_pin_world_position(component, *pin["offset"]) for pin in custom_spec.pins]
+
     # Lazy import avoids a cycle during package construction.
     from app.components.registry import REGISTRY
     from app.components import library
@@ -871,7 +919,6 @@ def component_pin_positions(component: "Component") -> list[tuple[float, float]]
     # codegen anchors all track the resized body (§6.4).
     nf = node_resize_factors(component)
 
-    ox, oy = component.position
     # A length-resized path symbol shifts its **body-relative** pins (a gate, wiper, or
     # midtap — index ≥ 2) by half the length increase along the local axis, so they stay
     # attached to the body (which stays its natural size, centred on the new midpoint);
@@ -891,10 +938,7 @@ def component_pin_positions(component: "Component") -> list[tuple[float, float]]
             dx, dy = gate[i]["pin_offset"]
         if nf is not None:
             dx, dy = dx * nf[0], dy * nf[1]
-        rx, ry = rotate_vector(dx, dy, component.rotation)
-        if component.mirror:
-            rx = -rx
-        out.append((ox + rx, oy + ry))
+        out.append(_pin_world_position(component, dx, dy))
     return out
 
 
@@ -1060,7 +1104,9 @@ def circle_connection_points(component: "Component") -> set[tuple[float, float]]
     }
 
 
-def component_connection_points(component: "Component") -> set[tuple[float, float]]:
+def component_connection_points(
+    component: Component, *, custom_spec: CustomComponentSpec | None = None,
+) -> set[tuple[float, float]]:
     """Coordinates where a wire endpoint connects to *component* (and follows it).
 
     For a ``rect`` this is every grid point on its perimeter
@@ -1076,7 +1122,7 @@ def component_connection_points(component: "Component") -> set[tuple[float, floa
         return rect_perimeter_points(component)
     if component.kind == "circle":
         return circle_connection_points(component)
-    return set(component_pin_positions(component))
+    return set(component_pin_positions(component, custom_spec=custom_spec))
 
 
 def junction_points(
@@ -1315,8 +1361,7 @@ def _point_strictly_on_segment(
 ) -> bool:
     """True if *pt* lies on segment a–b but is not an endpoint.
 
-    Segments are axis-aligned (Manhattan). Endpoints are excluded so a point
-    that already coincides with a vertex is never treated as a split site.
+    A point that already coincides with a vertex is never treated as a split site.
     Coordinates are compared through :func:`point_key` (float-noise guard).
     """
     pt, a, b = point_key(pt), point_key(a), point_key(b)
@@ -1329,7 +1374,8 @@ def _point_strictly_on_segment(
         return px == ax and min(ay, by) < py < max(ay, by)
     if ay == by:                                  # horizontal
         return py == ay and min(ax, bx) < px < max(ax, bx)
-    return False                                  # diagonal — shouldn't occur
+    return (min(ax, bx) < px < max(ax, bx)
+            and abs((px - ax) * (by - ay) - (py - ay) * (bx - ax)) < 1e-6)
 
 
 def wire_splits_at(
@@ -1377,12 +1423,11 @@ def wire_corner_splits_at(
     return out
 
 
-def _axis_segments(
+def _crossing_segments(
     wire: "Wire",
 ) -> list[tuple[int, str, tuple[float, float], tuple[float, float]]]:
-    """Return ``(seg_index, orientation, start, end)`` for each axis-aligned
-    segment of *wire*. ``orientation`` is ``"h"`` or ``"v"``; zero-length or
-    (illegal) diagonal segments are skipped."""
+    """Return segment index, direction and endpoints. Diagonals run down (d)
+    or up (u) from left to right in canvas coordinates."""
     out: list[tuple[int, str, tuple[float, float], tuple[float, float]]] = []
     pts = wire.points
     for i in range(len(pts) - 1):
@@ -1391,6 +1436,9 @@ def _axis_segments(
             out.append((i, "v", a, b))
         elif a[1] == b[1] and a[0] != b[0]:
             out.append((i, "h", a, b))
+        elif a != b:
+            direction = "d" if (b[0] - a[0]) * (b[1] - a[1]) > 0 else "u"
+            out.append((i, direction, a, b))
     return out
 
 
@@ -1399,8 +1447,8 @@ def wire_crossings(
 ) -> list["WireHop"]:
     """Line-hops for wires that cross without connecting (spec §6.4).
 
-    A hop belongs at a point where a horizontal segment of one wire and a
-    vertical segment of another cross **strictly interior to both** segments,
+    A hop belongs where two nonparallel segments of different wires cross
+    **strictly interior to both** segments,
     with **no vertex** of either wire at the point — which in this model means
     the wires are genuinely not connected there (connections always share a
     vertex, because the editor splits a wire when another's endpoint lands
@@ -1449,30 +1497,41 @@ def wire_crossings(
         # later position in the wire list.
         return (1 if w.hop_mode == "always" else 0, w.z_order, idx)
 
+    from app.components.controls import effective_style, numeric
+    settings = effective_style(schematic.symbol_style)
+    half_width = 0.5 * numeric(settings, "bipoles/crossing/size", 0.2) * numeric(settings, "bipoles/length", 1.4)
     hops: list[WireHop] = []
     seen: set[tuple[str, tuple[float, float]]] = set()
 
     for ai in range(len(eligible)):
         idx_a, wa = eligible[ai]
         va = {point_key(p) for p in wa.points}
-        segs_a = _axis_segments(wa)
+        segs_a = _crossing_segments(wa)
         for bi in range(ai + 1, len(eligible)):
             idx_b, wb = eligible[bi]
             a_ok, b_ok = _can_hop(wa), _can_hop(wb)
-            if not a_ok and not b_ok:                  # neither wire may hop here
+            if not a_ok and not b_ok and not schematic.crossing_modes:
                 continue
             vb = {point_key(p) for p in wb.points}
-            segs_b = _axis_segments(wb)
+            segs_b = _crossing_segments(wb)
+            # Order multiple intersections along the same wire regardless of
+            # document order and which wire currently has the higher priority.
+            pair = []
             for ia, oa, a0, a1 in segs_a:
                 for ib, ob, b0, b1 in segs_b:
-                    if oa == ob:                       # need one H and one V
+                    if oa == ob:
                         continue
-                    hseg, vseg = ((a0, a1), (b0, b1)) if oa == "h" else ((b0, b1), (a0, a1))
-                    p = (vseg[0][0], hseg[0][1])       # (vertical.x, horizontal.y)
-                    if not _point_strictly_on_segment(p, a0, a1):
+                    dx, dy = a1[0] - a0[0], a1[1] - a0[1]
+                    ex, ey = b1[0] - b0[0], b1[1] - b0[1]
+                    det = dx * ey - dy * ex
+                    if not det:
                         continue
-                    if not _point_strictly_on_segment(p, b0, b1):
+                    x, y = b0[0] - a0[0], b0[1] - a0[1]
+                    t = (x * ey - y * ex) / det
+                    u = (x * dy - y * dx) / det
+                    if not (0 < t < 1 and 0 < u < 1):
                         continue
+                    p = point_key((a0[0] + t * dx, a0[1] + t * dy))
                     if point_key(p) in va or point_key(p) in vb:
                         continue                       # a vertex here = a connection
                     pr = point_key(p)
@@ -1489,5 +1548,20 @@ def wire_crossings(
                     if key in seen:
                         continue
                     seen.add(key)
-                    hops.append(WireHop(p, hop_id, orient, seg_index, crossed_id))
+                    order = ia + t if wa.id < wb.id else ib + u
+                    pair.append((order, WireHop(
+                        p, hop_id, orient, seg_index, crossed_id,
+                        half_width=half_width,
+                        vertical_color=settings.get("crossing vertical/color", ""),
+                        vertical_dash=settings.get("crossing vertical/dash", ""),
+                        vertical_thickness=numeric(settings, "crossing vertical/relative thickness", 1),
+                        crossed_orientation=ob if hop_id == wa.id else oa,
+                    )))
+            for index, (_, hop) in enumerate(sorted(pair, key=lambda item: item[0])):
+                hop = replace(hop, crossing_index=index)
+                mode = schematic.crossing_modes.get(hop.key)
+                if mode is None:
+                    mode = schematic.crossing_modes.get(hop.legacy_key)
+                if mode is not None or a_ok or b_ok:
+                    hops.append(replace(hop, mode=mode or "jump"))
     return hops

@@ -1,5 +1,5 @@
 {
-  "version": "0.15",
+  "version": "0.19",
   "name": "untitled",
   "config": {
     "voltage_style": "american",
@@ -28,7 +28,8 @@
       "label_offset": [
         -235.71487589986918,
         -48.99978943062797
-      ]
+      ],
+      "fill_opacity": 0.5
     },
     {
       "id": "3547f287-6f9b-4bbf-a327-3c8086f77403",
@@ -43,7 +44,8 @@
       "label_offset": [
         -2.303609293194313,
         -360.321323298429
-      ]
+      ],
+      "fill_opacity": 0.5
     },
     {
       "id": "fd5a927e-c701-4cad-983a-a9a49cd75e53",
@@ -63,6 +65,7 @@
         1.5,
         0.0
       ],
+      "fill_opacity": 0.5,
       "font_size": 10.0
     },
     {
@@ -78,7 +81,8 @@
       "label_offset": [
         -10.0,
         10.5
-      ]
+      ],
+      "fill_opacity": 0.5
     },
     {
       "id": "c11ddf05-f350-40e0-8cd3-68454bac264f",
@@ -93,7 +97,8 @@
       "label_offset": [
         9.5078125,
         -53.0
-      ]
+      ],
+      "fill_opacity": 0.5
     },
     {
       "id": "fd0d7c19-32da-43c4-ba94-7bc7b9ece92b",
@@ -180,7 +185,8 @@
       ],
       "rotation": 0,
       "mirror": false,
-      "options": "l=$\\bar{C}_\\mathrm{dl}$"
+      "options": "l=$\\bar{C}_\\mathrm{dl}$",
+      "fill_opacity": 0.5
     }
   ],
   "wires": [

@@ -66,17 +66,30 @@ def _combinations(toggles, groups):
         yield (*subset, *(token for choice in selected for token in choice))
 
 
+def _primary_pins(kind: str) -> tuple[str, ...]:
+    if kind in ("npn", "pnp", "nigbt", "pigbt", "Lnigbt", "Lpigbt"):
+        return ("B", "C", "E")
+    if kind in ("nujt", "pujt"):
+        return ("G", "B1", "B2")
+    return ("G", "D", "S")
+
+
 def _render_pages(entry: dict, cases: list[tuple[str, ...]]) -> list[tuple[dict, dict]]:
     pages = []
     # The PNP shares a helper anchor whose underlying gate dimension is undefined.
     base_names = [p["anchor"] for p in entry["pins"]
                   if p["anchor"] and not (entry["tikz"] == "pnp" and p["anchor"] == "nogate")]
+    primary = _primary_pins(entry["tikz"])
     for index, options in enumerate(cases, start=1):
-        body = gen.render_body(entry, option=", " + ", ".join(options))
-        pins = list(base_names)
+        body = gen.render_body(entry, option=", " + ", ".join(options) if options else "")
+        pins = [*base_names, *primary]
+        if "tr circle" in options:
+            pins.extend(("circle center", "circle top", "circle bottom", "circle left", "circle right"))
+        if "bodydiode" in options:
+            pins.extend(("body C in", "body E in", "body C out", "body E out"))
         if "doublegate" in options:
             pins.append("G2")
-        if "bulk" in options:
+        if "bulk" in options or entry["tikz"].endswith("fetebulk"):
             pins.append("bulk")
         checks = [
             rf"\ifcsname pgf@anchor@\hvshape @{pin}\endcsname"
@@ -139,24 +152,38 @@ def add_accessories(kind: str, entry: dict, definition: dict, geometry: dict, or
             for c in group["choices"]
         ]} for group in groups
     ]
-    results = _render_pages(entry, cases)
+    base, *results = _render_pages(entry, [(), *cases])
+    primary = _primary_pins(kind)
+    original = definition["pins"]
+
+    def measured_pins(measured):
+        pins = [{**p, "offset": measured.get(p["anchor"], p["offset"])} for p in original]
+        names = {p["name"] for p in pins}
+        for name, offset in measured.items():
+            if name in names:
+                continue
+            if name in primary or all(p["offset"] != offset for p in pins):
+                pins.append({"name": name, "anchor": name, "offset": offset})
+        if not set(primary) <= {p["name"] for p in pins}:
+            raise ValueError("Missing electrical terminals for " + kind)
+        return pins
+
+    definition["pins"] = measured_pins(base[1])
+    definition["bbox"] = gen.compute_bbox(base[0], origin, definition["pins"])
     by_shape = {}
     definition["accessories"] = records = {}
+    definition["accessory_pin_sets"] = pin_sets = []
     for options, (shape, measured) in zip(cases, results, strict=True):
         identity = json.dumps({k: shape[k] for k in ("paths", "glyphs")}, sort_keys=True)
         if identity not in by_shape:
             by_shape[identity] = f":accessories:{len(by_shape) + 1}"
             geometry[key + by_shape[identity]] = shape
-        pins = [{**p, "offset": measured.get(p["anchor"], p["offset"])} for p in definition["pins"]]
-        names = {p["name"] for p in pins}
-        for name in ("G2", "bulk"):
-            if name in measured and name not in names:
-                offset = measured[name]
-                if all(p["offset"] != offset for p in pins):
-                    pins.append({"name": name, "anchor": name, "offset": offset})
+        pins = measured_pins(measured)
         record = {"geometry": by_shape[identity], "bbox": gen.compute_bbox(shape, origin, pins)}
         if pins != definition["pins"]:
-            record["pins"] = pins
+            if pins not in pin_sets:
+                pin_sets.append(pins)
+            record["pin_set"] = pin_sets.index(pins)
         records["|".join(sorted(map(_name, options)))] = record
         if len(options) == 1:
             geometry[library.geometry_key(f"{key}_{options[0]}")] = shape

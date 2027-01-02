@@ -80,7 +80,7 @@ import re
 from typing import NamedTuple
 
 from app.components import library as _library
-from app.components import resistors
+from app.components import controls, resistors
 from app.components.model import (
     LABEL_DIRECTIONS,
     RECT_TEXT_PADDING_PT,
@@ -105,12 +105,17 @@ from app.components.style import (
     color_path_labels,
     compose_style_options,
     protect_label_values,
+    rectangle_lines,
+    replace_options,
+    option_values,
     split_top_level,
 )
 from app.schematic.model import (
     Component,
     Schematic,
     Wire,
+    WireHop,
+    _point_strictly_on_segment,
     component_pin_positions,
     junction_points,
     open_endpoints,
@@ -222,7 +227,7 @@ def is_node_style(kind: str) -> bool:
     """True when *kind* is emitted as ``node[…] {…}`` (single- or multi-terminal
     node) — i.e. it supports a ``node_text`` ({…} slot) and a node-options bracket.
     False for path-style ``to[…]`` components and drawing annotations."""
-    return kind in _NODE_STYLE_KINDS
+    return kind in _NODE_STYLE_KINDS or bool(kind in REGISTRY and REGISTRY[kind].mode == "node")
 
 
 def is_single_terminal_node(kind: str) -> bool:
@@ -236,7 +241,7 @@ def is_single_terminal_node(kind: str) -> bool:
 # ── Custom-component delegation ────────────────────────────────────────────
 # A custom component (app.components.custom) is derived from a base built-in: it
 # emits as ``\node[<base>, <extra>]`` / ``to[<base>, <extra>]`` with its scoped
-# ``\ctikzset``, and its pins keep the base's anchor names. So the import-time
+# ``\ctikzset``, and carries its own named anchors. The import-time
 # classification frozensets and pin→anchor map need not be rebuilt — codegen simply
 # classifies a custom instance by its base kind. (The frozensets are built once at
 # import; custom kinds are document-scoped and registered later, see registry.py.)
@@ -253,6 +258,8 @@ def _eff_kind(comp: Component) -> str:
 def _custom_extra_options(comp: Component) -> str:
     """The extra CircuiTikZ options a custom component appends after its base
     keyword (appearance-only), or ``""`` for a built-in."""
+    if comp.native:
+        return comp.native.extra_options
     d = REGISTRY.get(comp.kind)
     if d is not None and getattr(d, "base_kind", None):
         return d.extra_options
@@ -345,7 +352,20 @@ def generate(
         return -r if y_flip else r
 
     lines: list[str] = []
+    from app.components.blocks import declaration
+
+    declared = set()
+    for comp in schematic.components:
+        definition = REGISTRY.get(comp.kind)
+        if definition and definition.mode in ("node", "path") and definition.tikz_keyword not in declared:
+            declared.add(definition.tikz_keyword)
+            lines.append(declaration(definition.mode, definition.tikz_keyword, definition.definition))
     lines.append(r"\begin{circuitikz}")
+
+    _style = getattr(schematic, "symbol_style", {}) or {}
+    preset = _style.get("preset")
+    if preset in controls.PRESETS:
+        lines.append(rf"  \ctikzsetstyle{{{preset}}}")
 
     # Shrink the (visually large) default diode body, scoped to this picture so it
     # never leaks into the user's other figures. The factor is the document's
@@ -353,14 +373,16 @@ def generate(
     # bodies at the same scale so the two stay in sync. Emitted only when a diode is
     # present.
     diode_scale = float(getattr(schematic, "diode_scale", DIODE_SYMBOL_SCALE))
-    if any(c.kind in _DIODE_KINDS for c in schematic.components):
+    if any(c.kind in _DIODE_KINDS for c in schematic.components) and "diodes/scale" not in controls.effective_style(_style):
         lines.append(rf"  \ctikzset{{diodes/scale={diode_scale:g}}}")
 
     # Document symbol style (§5.4): switch a whole family at once (cute/european inductors). Emitted as a picture-scoped `\ctikzset` per axis, but
     # only when a component of that family is actually placed and the chosen style is
     # non-default — so a curated document (whose kinds carry no style axis) is never
     # restyled and an unused family is never emitted.
-    _style = getattr(schematic, "symbol_style", {}) or {}
+    for key in controls.document_keys():
+        if key in _style:
+            lines.append(rf"  \ctikzset{{{key}={_style[key]}}}")
     _placed_axes = {_library.style_axis(c.kind) for c in schematic.components}
     for _axis, _opts_by_value in _library.STYLE_AXES.items():
         if _axis not in _placed_axes:
@@ -385,17 +407,19 @@ def generate(
     # crossed wire. We build, per crossing: one node record, and a "break" on each
     # of the two wires recording which node + role (hopper/crossed) so the wire
     # emitter can route its arms to the right anchors.
-    crossing_nodes: list[tuple[str, tuple[float, float], str]] = []
+    crossing_nodes = []
     breaks_by_wire: dict[str, list[_Break]] = {}
     for k, hop in enumerate(wire_crossings(schematic, default_on=mark_line_hops)):
         node_id = f"xing{k}"
-        crossing_nodes.append((node_id, hop.point, hop.orientation))
+        rotation = {"h": 0, "v": 90, "d": _rot(45), "u": _rot(-45)}[hop.orientation]
+        if not hop.oblique:
+            crossing_nodes.append((node_id, hop, rotation))
         breaks_by_wire.setdefault(hop.wire_id, []).append(
-            _Break(hop.point, node_id, "hopper", hop.orientation)
+            _Break(hop, node_id, "hopper", rotation)
         )
         if hop.crossed_wire_id is not None:
             breaks_by_wire.setdefault(hop.crossed_wire_id, []).append(
-                _Break(hop.point, node_id, "crossed", hop.orientation)
+                _Break(hop, node_id, "crossed", rotation)
             )
 
     # Coordinate → node-terminal reference for multi-terminal component pins,
@@ -433,17 +457,28 @@ def generate(
         # exactly (see the module docstring), so nothing is lost geometrically.
         if not _in_main_layer(comp):
             continue
-        node_id = f"node_{comp.id[:8]}"
+        node_id = option_values(comp.options).get("name", f"node_{comp.id[:8]}")
         pin_positions = component_pin_positions(comp)
         uses_instance_pins = _library.is_parametric(comp.kind) or _library.accessory_record(comp)
-        anchor_map = (_library._pin_anchor_map(comp) if uses_instance_pins
-                      else _PIN_TO_CTIKZ_ANCHOR.get(_eff_kind(comp)))
+        definition = REGISTRY.get(comp.kind)
+        if comp.native:
+            anchor_map = _library._pin_anchor_map(comp)
+        elif _library.convention_kind(comp.kind, _style) != comp.kind:
+            anchor_map = _library._pin_anchor_map(comp)
+        elif definition and definition.resizable:
+            anchor_map = _library._pin_anchor_map(comp)
+        elif definition and definition.pin_anchors:
+            anchor_map = definition.pin_anchors
+        elif uses_instance_pins:
+            anchor_map = _library._pin_anchor_map(comp)
+        else:
+            anchor_map = _PIN_TO_CTIKZ_ANCHOR.get(_eff_kind(comp))
         # A path bipole's two axial terminals (pins[0]/pins[1]) are the literal
         # ``to[…]`` endpoints — already explicit coordinates, with no clean named
         # anchor (CircuiTikZ's ``.left``/``.right`` are the body edges, not the wire
         # ends). Its **extra** terminals (pins[2:] — ``gate``/``wiper``/``midtap``/…)
         # DO have named anchors equal to the pin name; reference those by name.
-        is_path = _eff_kind(comp) in _TWO_TERMINAL_KINDS
+        is_path = _eff_kind(comp) in _TWO_TERMINAL_KINDS or definition.mode == "path"
         # A scaled logic gate's pins sit at the true scaled node anchor (no lead
         # stub), so a connecting wire's endpoint — snapped onto that pin by the
         # magnet — is exactly the node anchor and maps to `(node.anchor)` like any
@@ -454,7 +489,7 @@ def generate(
                 continue
             px, py = pin_positions[i]
             coord = (round(px, 6), round(py, 6))
-            if anchor_map and pin.name in anchor_map:
+            if anchor_map and anchor_map.get(pin.name):
                 a = anchor_map[pin.name]
                 # A `-<sub>.<anchor>` anchor is a *sub-node* anchor (CircuiTikZ
                 # composite shapes expose internal nodes, e.g. a transformer's coils
@@ -465,6 +500,10 @@ def generate(
                 # still emitted as `(node_id.-)`.)
                 ref = (f"({node_id}{a})" if a.startswith("-") and "." in a
                        else f"({node_id}.{a})")
+                if definition.mode == "block":
+                    ref = f"({node_id}-{a})"
+                elif is_path:
+                    named_path_devices.add(comp.id)
                 pin_coord_to_ref[coord] = ref
             elif is_path and i >= 2 and coord in _ref_endpoints:
                 # Extra terminal of a path bipole reached by a wire: name the device
@@ -501,8 +540,9 @@ def generate(
     # Crossing nodes (jump crossings) are emitted up front, before any \draw that
     # references their anchors (TikZ has no forward node references). A vertical
     # hopper needs the node rotated 90° so its arc lands on the vertical arm.
-    for node_id, (cx, cy), orientation in crossing_nodes:
-        opts = "jump crossing" + (", rotate=90" if orientation == "v" else "")
+    for node_id, hop, rotation in crossing_nodes:
+        cx, cy = hop.point
+        opts = hop.mode + " crossing" + (f", rotate={rotation}" if rotation else "")
         lines.append(
             rf"  \node[{opts}] ({node_id}) at ({_fmt(cx)},{_fmt(_y(cy))}) {{}};"
         )
@@ -532,7 +572,7 @@ def generate(
     # the main \draw. A re-layered (z_order != 0) node is emitted in its own layer
     # block instead, so skip it here.
     for comp in schematic.components:
-        if _in_main_layer(comp) and _node_group_ctikzset(comp):
+        if _in_main_layer(comp) and (_node_group_ctikzset(comp) or comp.native or REGISTRY[comp.kind].mode):
             lines.extend(_node_group_lines(comp, _y, _rot, document_style=_style))
 
     draw_lines: list[str] = []
@@ -545,7 +585,7 @@ def generate(
     for comp in schematic.components:
         if not _in_main_layer(comp):
             continue  # emitted in a background/foreground layer block
-        if _node_group_ctikzset(comp):
+        if _node_group_ctikzset(comp) or comp.native or REGISTRY[comp.kind].mode:
             continue  # already emitted in its own group above
         if _eff_kind(comp) in _NODE_KINDS:
             node_command_lines.append(rf"  {_node_command(comp, _y, _annotation_style_opts(comp, voltage_european, current_european), pin_coord_to_ref)}")
@@ -566,7 +606,7 @@ def generate(
             continue
         breaks = breaks_by_wire.get(wire.id, [])
         style = compose_style_options(
-            line_style=wire.line_style, line_width=wire.line_width
+            line_style=wire.line_style, line_width=wire.line_width, line_color=wire.line_color
         )
         arrow = _wire_arrow_spec(wire)
         # The arrow spec must lead the option list (``-{Latex}, dashed`` not the
@@ -652,14 +692,34 @@ def generate(
             # Foreground wires come after the \draw block — named anchors resolve.
             lines.append("  " + _wire_layer_line(obj, use_refs=True))
 
+    deferred = any(key in "vif" for c in schematic.components
+                   for key, _, _ in controls.anchor_annotations(c.options))
+    if deferred:
+        lines.append(r"  \ifdefined\ctikzprocessvif\ctikzprocessvif\fi")
+    for comp in schematic.components:
+        name = option_values(comp.options).get("name", f"node_{comp.id[:8]}")
+        if dot := controls.winding_dot(comp):
+            lines.append(rf"  \node[circ] at ({name}.{dot}) {{}};")
+        if comp.kind in controls.INDUCTORS and (mutual := option_values(comp.options).get("hv mutual")):
+            lines.append(rf"  \node[below] at ({name}.south) {{{balance_braces(mutual)}}};")
+        for slot, target, text in controls.anchor_annotations(comp.options):
+            suffix = "-" if target[0].isupper() else ""
+            note = rf"\node[above] at ({name}{suffix}{target}) {{{balance_braces(text)}}};"
+            if slot in "vif":
+                lines.append(r"  \ifdefined\ctikzprocessvif\else " + note + r"\fi")
+            else:
+                lines.append("  " + note)
     lines.append(r"\end{circuitikz}")
 
     # Define the text un-flip options once, at the top of the picture, only when a
     # mirrored part uses them (scoped to this circuitikz environment).
     if any("hv unflip" in ln for ln in lines):
-        lines.insert(1, TEXT_UNFLIP_DEF)
+        lines.insert(lines.index(r"\begin{circuitikz}") + 1, TEXT_UNFLIP_DEF)
+    if deferred:
+        lines.insert(lines.index(r"\begin{circuitikz}") + 1,
+                     r"  \def\HVattach#1#2#3#4{\node[above] at (#1#2) {#3};}")
     if any(_has_inline_text(c) for c in schematic.components):
-        lines.insert(1, TEXT_BOUNDS_DEF)
+        lines.insert(lines.index(r"\begin{circuitikz}") + 1, TEXT_BOUNDS_DEF)
     return "\n".join(lines)
 
 
@@ -720,7 +780,7 @@ def _component_layer_lines(
     coordinates** (no ``pin_coord_to_ref``): a layered component contributes no
     named anchor (see :func:`generate`), and absolute pin coords connect exactly.
     """
-    if _node_group_ctikzset(comp):
+    if _node_group_ctikzset(comp) or comp.native or REGISTRY[comp.kind].mode:
         return _node_group_lines(comp, y_fn, rot_fn, document_style=document_style)
     if _eff_kind(comp) in _NODE_KINDS:
         # A single-terminal node is its own standalone `\node at` command, even in a
@@ -813,6 +873,11 @@ def _two_terminal_line(
         label_str, terminals = _separate_terminal_markers(label_str, coord0, coord1)
     _suffix, variant_opts = _library.variant_tikz(comp.kind, comp.variants)
     tikz_kind = defn.tikz_keyword + _suffix
+    if comp.kind in controls.MULTIWIRES:
+        count = option_values(label_str).get(comp.kind)
+        if count:
+            tikz_kind += "=" + count
+            label_str = replace_options(label_str, {comp.kind: None})
 
     # The endpoints above already place the bipole on the canvas Flip-X axis with
     # the correct along-axis direction (mirror applied after rotation, §7 Mirror).
@@ -820,13 +885,17 @@ def _two_terminal_line(
     # reflection, so off-axis features (an LED's emission arrows, a voltage
     # label's side) land where the canvas Flip-X puts them at every rotation.
     # The canvas resolves a single path geometry variant in definition order.
-    opts = [tikz_kind, *variant_opts[:1], *resistors.tikz_options(comp)]
+    opts = [tikz_kind, *variant_opts[:1]]
+    if not comp.native:
+        opts.extend(resistors.tikz_options(comp))
     if comp.invert and _library.supports_invert(comp):
         opts.append("invert")
     _eo = _custom_extra_options(comp)   # custom component appearance options
     if _eo:
         opts.append(_eo)
-    if named:
+    notes = list(controls.anchor_annotations(comp.options))
+    raw_name = option_values(comp.options).get("name")
+    if (named or notes or controls.winding_dot(comp) or "hv mutual" in comp.options) and not raw_name:
         opts.append(f"name=node_{comp.id[:8]}")
     lw = _line_width_opt(comp)
     if lw:
@@ -840,6 +909,11 @@ def _two_terminal_line(
             opts.append(unflip)   # keep the symbol's own text readable (issue #49)
     if label_str:
         opts.append(label_str)
+    for slot, target, value in notes:
+        if slot in "vif":
+            suffix = "-" if target[0].isupper() else ""
+            opts.append(rf"\ifdefined\ctikzprocessvif vif queue add={{HVattach}}{{{suffix}{target}}}"
+                        rf"{{{balance_braces(value)}}}{{}}\fi")
 
     return f"{coord0} to[{', '.join(opts)}] {coord1}{terminals}"
 
@@ -888,6 +962,8 @@ def _node_group_ctikzset(comp: Component) -> list[str]:
     body height, or a kind's static ``ctikzset`` (a cute/european transformer's
     ``inductor=…`` shape). Empty when the node needs no group (emitted in the main
     path)."""
+    if comp.native:
+        return list(comp.native.ctikzset)
     size = _gate_size_setting(comp)
     if size is not None:
         return size
@@ -913,8 +989,28 @@ def _node_group_lines(comp: Component, y_fn=lambda y: y, rot_fn=lambda r: r,
     Endpoints use absolute coordinates (the group is emitted before the main ``\\draw``
     and contributes no named anchor); absolute pin coords connect exactly, so wiring
     is unaffected (see :func:`generate`)."""
-    if _eff_kind(comp) in _TWO_TERMINAL_KINDS:
-        frag = _two_terminal_line(comp, None, y_fn, document_style=document_style)
+    definition = REGISTRY[comp.kind]
+    if definition.mode == "block":
+        from app.components.blocks import block_body
+        x, y = comp.position
+        horizontal, vertical, rotation = _node_orientation(comp)
+        transform = [f"shift={{({_fmt(x)},{_fmt(y_fn(y))})}}", "transform shape"]
+        if rotation:
+            transform.append(f"rotate={rot_fn(rotation)}")
+        if horizontal:
+            transform.append("xscale=-1")
+        if vertical:
+            transform.append("yscale=-1")
+        sets = [rf"    \ctikzset{{{s}}}" for s in definition.ctikzset]
+        body = block_body(definition, f"node_{comp.id[:8]}", comp.native.extra_options if comp.native else comp.options)
+        return [rf"  \begin{{scope}}[{', '.join(transform)}]", *sets, body, r"  \end{scope}"]
+    if is_single_terminal_node(comp.kind):
+        frag = _node_command(comp, y_fn).strip().removesuffix(";")
+        sets = [rf"    \ctikzset{{{c}}}" for c in _node_group_ctikzset(comp)]
+        return ["  {", *sets, f"    {frag};", "  }"]
+    if _eff_kind(comp) in _TWO_TERMINAL_KINDS or definition.mode == "path":
+        frag = _two_terminal_line(comp, None, y_fn, document_style=document_style,
+                                  named=bool(comp.native or definition.mode == "path"))
     else:
         frag = _multi_terminal_line(comp, y_fn, rot_fn)
     sets = [rf"    \ctikzset{{{c}}}" for c in _node_group_ctikzset(comp)]
@@ -940,14 +1036,16 @@ def _multi_terminal_line(
     # the registry *kind* ("and") for parametric components; the option/anchor
     # tables below are still keyed by kind.
     kind_arg = defn.tikz_keyword
-    if display := seven_segment_display(comp):
+    if (display := seven_segment_display(comp)) and not comp.native:
         mode, value, dot, box = display
         kind_arg = f"seven segment {mode}={value} dot {dot} box {box}"
     _, _variant_opts = _library.variant_tikz(comp.kind, comp.variants)
-    for _opt in _variant_opts:
+    for _opt in _variant_opts if not comp.native else ():
         kind_arg = f"{kind_arg}, {_opt}"
     _eo = _custom_extra_options(comp)   # custom component appearance options
-    if _eo:
+    if comp.kind == "bare7seg" and _eo.startswith("seven segment "):
+        kind_arg = _eo
+    elif _eo:
         kind_arg = f"{kind_arg}, {_eo}"
     # Per-instance **anisotropic** resize factors (span_override) for the kinds that
     # support independent width/height (manual-library gates, digital blocks, the
@@ -958,7 +1056,9 @@ def _multi_terminal_line(
     # Parametric kinds (logic gates): append the param option (e.g. "number
     # inputs=4") and use that value's scale; fixed kinds use the static table.
     _param = _library.param_spec(comp.kind)
-    if _param is not None:
+    if comp.native:
+        extra_opts = _library._scale_opts(_nf) if _nf else ""
+    elif _param is not None:
         kind_arg = f"{kind_arg}, {_param['option'].format(n=_library.param_value(comp))}"
         if _library.supports_inner_inputs(comp.kind):
             kind_arg += f", inner inputs={_library.inner_input_count(comp)}"
@@ -1246,49 +1346,52 @@ def _wire_line(
 
 
 class _Break(NamedTuple):
-    """One place a wire is split to meet a CircuiTikZ ``jump crossing`` node.
-
-    ``point`` is the crossing coordinate (GU, canvas convention); ``node_id`` the
-    emitted node's name; ``role`` is ``"hopper"`` (the arm carrying the arc) or
-    ``"crossed"`` (the gapped arm); ``orientation`` is the *hopper's* direction
-    (``"h"``/``"v"``), which fixes the node rotation and hence the anchor scheme.
-    """
-
-    point: tuple[float, float]
+    hop: WireHop
     node_id: str
     role: str
-    orientation: str
+    rotation: int
+
+    @property
+    def point(self):
+        return self.hop.point
 
 
-def _hop_on_segment(
-    p: tuple[float, float], a: tuple[float, float], b: tuple[float, float]
-) -> bool:
-    """True if *p* lies strictly inside the axis-aligned segment a–b."""
-    if a[1] == b[1]:                                   # horizontal
-        return p[1] == a[1] and min(a[0], b[0]) < p[0] < max(a[0], b[0])
-    if a[0] == b[0]:                                   # vertical
-        return p[0] == a[0] and min(a[1], b[1]) < p[1] < max(a[1], b[1])
-    return False
+def _crossing_anchor(brk: _Break, side, center) -> str:
+    """Project the arm onto the crossing node's rotated local axes."""
+    dx, dy = side[0] - center[0], side[1] - center[1]
+    angle = math.radians(brk.rotation)
+    if brk.role == "hopper":
+        return ".west" if dx * math.cos(angle) + dy * math.sin(angle) < 0 else ".east"
+    return ".north" if dy * math.cos(angle) - dx * math.sin(angle) > 0 else ".south"
 
 
-def _crossing_anchor(
-    role: str, orientation: str,
-    side: tuple[float, float], center: tuple[float, float],
-) -> str:
-    """The ``jump crossing`` anchor a wire arm on the *side* of *center* connects
-    to. Both points are in **output** coordinates (post Y-flip). The mapping was
-    validated against CircuiTikZ's shape: the horizontal arm carries the arc and
-    the vertical arm the gap, with the node rotated 90° for a vertical hopper."""
-    sx, sy = side
-    cx, cy = center
-    if role == "hopper":
-        if orientation == "h":                         # arc on horizontal arm
-            return ".west" if sx < cx else ".east"
-        return ".west" if sy < cy else ".east"         # vertical hopper (rotate=90)
-    # Crossed (gapped) arm — perpendicular to the hopper.
-    if orientation == "h":                             # crossed is vertical
-        return ".south" if sy < cy else ".north"
-    return ".north" if sx < cx else ".south"           # crossed horizontal (rotate=90)
+def _oblique_break(brk: _Break, center, prev, nxt) -> str:
+    """A crossing node has perpendicular arms. Draw a 45° intersection in the
+    two wire paths so both arms stay on their original lines."""
+    x, y = center
+    dx, dy = nxt[0] - x, nxt[1] - y
+    length = math.hypot(dx, dy)
+    ux, uy = dx / length, dy / length
+    half = min(brk.hop.half_width, 0.95 * min(length, math.dist(prev, center)))
+
+    def coord(offset):
+        return f"({x + ux * offset:.8g},{y + uy * offset:.8g})"
+
+    if brk.role == "hopper":
+        if brk.hop.mode != "jump":
+            return ""
+        radius = 0.4 * half
+        angle = math.degrees(math.atan2(uy, ux))
+        direction = 1 if math.cos(math.radians(angle - brk.rotation)) > 0 else -1
+        return (f" -- {coord(-radius)} arc[start angle={_fmt(angle + 180)},"
+                f"end angle={_fmt(angle + 180 - direction * 180)},radius={radius:.8g}cm]")
+    start, end = (0.5, 0.3) if brk.hop.mode == "jump" else (0.1, -0.1)
+    angle = math.radians(brk.rotation)
+    if uy * math.cos(angle) - ux * math.sin(angle) > 0:
+        start, end = end, start
+    else:
+        start, end = -start, -end
+    return f" -- {coord(start * half)} {coord(end * half)}"
 
 
 def _wire_line_with_crossings(
@@ -1297,11 +1400,7 @@ def _wire_line_with_crossings(
     pin_coord_to_ref: dict[tuple[float, float], str] | None,
     y_fn=lambda y: y,
 ) -> str:
-    r"""Like :func:`_wire_line`, but the path is broken at each crossing so its
-    arms meet the ``jump crossing`` node's anchors (the node, emitted separately,
-    draws the arc/gap). At a break the incoming sub-path ends at one anchor and a
-    new sub-path resumes at the opposite one — e.g. ``-- (xing0.west) (xing0.east)
-    --`` — leaving the crossing itself for the node to draw."""
+    """Break the path at crossing anchors or draw an oblique crossing inline."""
     pts = simplify_points(wire.points)
 
     def ref_for(i: int, x: float, y: float) -> str:
@@ -1315,20 +1414,20 @@ def _wire_line_with_crossings(
     for i in range(len(pts) - 1):
         ax, ay = pts[i]
         bx, by = pts[i + 1]
-        seg = [b for b in breaks if _hop_on_segment(b.point, (ax, ay), (bx, by))]
-        if ay == by:                                   # horizontal segment
-            seg.sort(key=lambda b: (b.point[0] - ax) * (1 if bx >= ax else -1))
-        else:                                          # vertical segment
-            seg.sort(key=lambda b: (b.point[1] - ay) * (1 if by >= ay else -1))
+        seg = [b for b in breaks if _point_strictly_on_segment(b.point, (ax, ay), (bx, by))]
+        seg.sort(key=lambda b: math.dist((ax, ay), b.point))
         stops = [(ax, ay)] + [b.point for b in seg] + [(bx, by)]
         for k, brk in enumerate(seg):
             cx, cy = brk.point
             center = (cx, y_fn(cy))
             prev, nxt = stops[k], stops[k + 2]
-            a_in = _crossing_anchor(
-                brk.role, brk.orientation, (prev[0], y_fn(prev[1])), center)
-            a_out = _crossing_anchor(
-                brk.role, brk.orientation, (nxt[0], y_fn(nxt[1])), center)
+            prev = (prev[0], y_fn(prev[1]))
+            nxt = (nxt[0], y_fn(nxt[1]))
+            if brk.hop.oblique:
+                out += _oblique_break(brk, center, prev, nxt)
+                continue
+            a_in = _crossing_anchor(brk, prev, center)
+            a_out = _crossing_anchor(brk, nxt, center)
             # End the incoming sub-path at the node, resume on the far side (the
             # space before the second coordinate starts a fresh sub-path).
             out += f" -- ({brk.node_id}{a_in}) ({brk.node_id}{a_out})"
@@ -1355,7 +1454,7 @@ def _wire_draw_statement(
     y_fn=lambda y: y,
 ) -> str:
     r"""A standalone ``\draw[...] <path>;`` for one wire (used for z-layered wires)."""
-    style = compose_style_options(line_style=wire.line_style, line_width=wire.line_width)
+    style = compose_style_options(line_style=wire.line_style, line_width=wire.line_width, line_color=wire.line_color)
     arrow = _wire_arrow_spec(wire)
     opts = ", ".join(p for p in (arrow, style) if p)
     path = _wire_path(wire, breaks, pin_coord_to_ref, y_fn)
@@ -1396,8 +1495,13 @@ def _arc_line(comp: ArcComponent, y_fn, *, y_flip: bool) -> str:
         start, end = -start, -end
     style = compose_style_options(line_width=comp.line_width, line_color=comp.line_color)
     options = ", ".join(filter(None, (f"-{{{comp.arrow_style}}}", style)))
-    return (rf"\draw[{options}] ({_fmt(x)},{_fmt(y_fn(y))}) arc["
+    path = (rf"\draw[{options}] ({_fmt(x)},{_fmt(y_fn(y))}) arc["
             f"start angle={_fmt(start)}, end angle={_fmt(end)}, radius={comp.radius:g}];")
+    if not comp.node_text:
+        return path
+    dx, dy = comp.center_offset(start)
+    cx, cy = round(x + dx, 6) or 0, round(y_fn(y) + dy, 6) or 0
+    return path + "\n" + rf"  \node at ({cx:.12g},{cy:.12g}) {{{_node_text_arg(comp)}}};"
 
 
 # Map a custom endpoint marker kind to its TikZ ``arrows.meta`` tip name. These
@@ -1624,12 +1728,11 @@ def _rect_line(comp: Component, y_fn=lambda y: y) -> str:
 
     style = compose_style_options(
         fill_color=comp.fill_color,
+        fill_opacity=comp.fill_opacity,
         line_width=comp.line_width,
         line_style=comp.line_style,
         line_color=comp.line_color,
     )
-    if comp.fill_color and comp.fill_opacity != 1:
-        style += f", fill opacity={_fmt(comp.fill_opacity)}"
     style_arg = f"[{style}]" if style else ""
 
     return (
@@ -1682,13 +1785,7 @@ def _rectangle_inside_text(comp: RectComponent, y_fn) -> str:
             f"inner sep={RECT_TEXT_PADDING_PT}pt", "outer sep=0pt"]
     if font:
         opts.append(font[1:-1])
-    # ``\\{}``, not ``\\ ``: ``\\`` skips spaces looking for an optional
-    # ``[<length>]``, so a line starting with ``[`` would not compile. An empty
-    # line becomes a ``\strut`` because ``\\`` cannot end an empty line.
-    text = r"\\{}".join(
-        color_label(balance_braces(line), comp.rect_text_color) or r"\strut"
-        for line in comp.rect_text.splitlines()
-    )
+    text = rectangle_lines(comp.rect_text, comp.rect_text_color)
     return "\n  ".join((
         r"\begin{scope}",
         rf"\clip ({_fmt(x)},{_fmt(y)}) rectangle ({_fmt(x + width)},{_fmt(y - height)});",
@@ -1714,6 +1811,7 @@ def _circle_line(comp: Component, y_fn=lambda y: y) -> str:
 
     style = compose_style_options(
         fill_color=comp.fill_color,
+        fill_opacity=comp.fill_opacity,
         line_width=comp.line_width,
         line_style=comp.line_style,
         line_color=comp.line_color,
@@ -1780,6 +1878,7 @@ def _bipole_node_line(comp: "BipoleComponent", y_fn=lambda y: y) -> str:
 
     style = compose_style_options(
         fill_color=comp.fill_color,
+        fill_opacity=comp.fill_opacity,
         line_width=comp.line_width,
         line_style=comp.line_style,
         line_color=comp.line_color,
@@ -1828,7 +1927,18 @@ def _label_args(comp: Component) -> str:
     mis-split them into bogus keys (§7.3). The options are brace-balanced first so
     an unmatched ``}`` cannot escape the ``to[…]``/``node[…]`` bracket group
     (LaTeX-injection containment)."""
-    return protect_label_values(balance_braces(comp.options))
+    options = comp.options
+    if comp.native and options:
+        from app.components import native
+
+        overrides = option_values(", ".join([*comp.native.ctikzset, comp.native.extra_options]))
+        controlled = native.captured_keys(comp.kind, comp.document_style)
+        options = replace_options(options, {key: None for key in option_values(options)
+                                             if key in overrides or key in controlled})
+    if "hv " in options:
+        options = ", ".join(entry for entry in split_top_level(options)
+                            if not entry.strip().startswith(("hv note ", "hv anchor ", "hv winding dot", "hv mutual")))
+    return protect_label_values(balance_braces(options))
 
 
 def _line_width_opt(comp: Component) -> str:
@@ -1850,7 +1960,7 @@ def _symbol_style_opts(comp: Component, document_style: dict | None = None) -> l
         opts.append(ls)
     if lc:
         opts.append(f"color={lc}")
-    if fc:
+    if fc and getattr(comp, "fill_color", ""):
         opts.append(f"fill={fc}")
     return opts
 
@@ -1877,9 +1987,10 @@ def _annotation_style_opts(comp: Component, voltage_european: bool,
         elif fam == "i":
             has_i = True
     opts: list[str] = []
-    if has_v and voltage_european:
+    local = option_values(comp.options)
+    if has_v and voltage_european and "voltage" not in local:
         opts.append("voltage=european")
-    if has_i and current_european:
+    if has_i and current_european and "current" not in local:
         opts.append("current=european")
     return opts
 

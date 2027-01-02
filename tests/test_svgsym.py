@@ -18,12 +18,8 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6.QtGui", reason="PySide6 not importable")
 
-from PySide6.QtGui import QGuiApplication  # noqa: E402
-
-try:
-    _APP = QGuiApplication.instance() or QGuiApplication([])
-except Exception as exc:  # pragma: no cover - environment-dependent
-    pytest.skip(f"Qt platform unavailable: {exc}", allow_module_level=True)
+# Use the same Qt application as the widget tests regardless of collection order.
+pytestmark = pytest.mark.usefixtures("qapp")
 
 import json  # noqa: E402
 
@@ -242,13 +238,22 @@ def test_resistor_paths_scale_the_body_and_keep_the_leads() -> None:
     number of teeth, and the axial leads still reach both terminals."""
     from app.canvas.style import GRID_PX
     from app.canvas.svgsym import resistor_paths
+    from app.components.resistors import DEFAULT_BODY_WIDTH_GU
 
     span = 2 * GRID_PX
     (lead, body), (new_lead, new_body) = symbol_paths("R"), resistor_paths(
         "R", span, 1.5, 1.0, 0.0, 5, filled=False)
     assert new_lead.path.boundingRect() == lead.path.boundingRect()
     old, new = body.path.boundingRect(), new_body.path.boundingRect()
-    assert new.width() == pytest.approx(old.width() * 1.5, rel=1e-3)
+    # PGF extends the zigzag by half a stroke at each end. Only the nominal
+    # width scales, so the total overlap with both leads stays constant.
+    nominal = DEFAULT_BODY_WIDTH_GU * GRID_PX
+    overlap = old.width() - nominal
+    assert new.width() == pytest.approx(nominal * 1.5 + overlap, abs=0.01)
+    left_overlap = lead.path.elementAt(1).x - old.left()
+    right_overlap = old.right() - lead.path.elementAt(2).x
+    assert new_lead.path.elementAt(1).x - new.left() == pytest.approx(left_overlap, abs=0.01)
+    assert new.right() - new_lead.path.elementAt(2).x == pytest.approx(right_overlap, abs=0.01)
     assert new.center().x() == pytest.approx(span / 2, abs=0.01)
     # moveTo + one line per half-cycle + the closing line.
     assert body.path.elementCount() == 2 + 2 * 3

@@ -42,12 +42,11 @@ def test_geometry_keys_are_sorted_for_stable_regen():
 
 def test_nodes_have_an_inline_text_position():
     """Each node records where CircuiTikZ typesets its inline text, including the
-    size-dependent shift (issue #66). Two shapes have no fixed place: their text
-    moves with the node's position (``render.measure_inline_text``)."""
+    size-dependent shift (issue #66)."""
     nodes = {k for k, e in _COMPONENTS.items() if e["emission"] == "node"}
     measured = {k for k, e in _COMPONENTS.items() if "inline_text" in e}
-    assert nodes - measured == {"oscillator", "gridnode"}
-    assert measured <= nodes
+    # The 1.8.5 probes also locate oscillator and gridnode text.
+    assert nodes == measured
     assert _COMPONENTS["op amp"]["inline_text"] == [0.0, 0.0, -0.6, -0.5, 0.5]
     assert _COMPONENTS["american and port"]["inline_text"][2] == -0.5
     assert _COMPONENTS["npn"]["inline_text"][2] == 0.0
@@ -205,3 +204,15 @@ def test_muxdemux_body_size_is_fixed_across_pin_counts():
     h2 = bbox2[3] - bbox2[1]
     h8 = bbox8[3] - bbox8[1]
     assert abs(h2 - h8) < 0.3, (bbox2, bbox8)
+
+
+def test_path_contacts_and_transistor_pins_have_distinct_names():
+    for kind, entry in _COMPONENTS.items():
+        pins = _pin_names(kind)
+        assert len(set(pins)) == len(pins), kind
+        if "accessories" in entry:
+            primary = {"B", "C", "E"} if kind in ("npn", "pnp") or "igbt" in kind else (
+                {"G", "B1", "B2"} if kind.endswith("ujt") else {"G", "D", "S"})
+            assert primary <= set(pins), kind
+            for pin_set in entry["accessory_pin_sets"]:
+                assert primary <= {p["name"] for p in pin_set}, kind

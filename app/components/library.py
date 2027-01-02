@@ -27,7 +27,7 @@ import math
 from functools import lru_cache
 from pathlib import Path
 
-from app.components import resistors
+from app.components import controls, resistors
 from app.components.model import Component, ComponentDef, PinDef, SymbolComponent, seven_segment_display
 from app.resources import component_data_path, resource_path
 
@@ -52,7 +52,7 @@ def geometry_key(kind: str) -> str:
     everywhere.  Canonical definition — the canvas (``app/canvas/svgsym.py``)
     and the component-editor renderer re-export it.
     """
-    return kind.replace(" ", "_")
+    return convention_kind(kind, None).replace(" ", "_")
 
 
 def library_path() -> Path:
@@ -74,9 +74,39 @@ def _data() -> dict:
         ) from exc
 
 
+_CONVENTIONS = {
+    "diode": ("diode", "empty", ("empty", "full", "stroke")),
+    "gas filled surge arrester": ("gas filled surge arrester choice", "american", ("american", "european")),
+    **{f"{gate} port": ("logic ports", "american", ("american", "european", "ieee"))
+       for gate in ("and", "or", "nand", "nor", "xor", "xnor", "buffer", "not")},
+}
+
+
+def convention_axis(kind: str) -> str | None:
+    return _CONVENTIONS[kind][0] if kind in _CONVENTIONS else None
+
+
+def convention_kind(kind: str, style: dict | None) -> str:
+    if kind not in _CONVENTIONS:
+        return kind
+    axis, default, choices = _CONVENTIONS[kind]
+    value = (style or {}).get(axis, default)
+    if value not in choices:
+        value = default
+    prefix = "ieeestd" if value == "ieee" else value
+    fixed = prefix + " " + kind
+    return fixed if fixed in _data()["components"] else default + " " + kind
+
+
+@lru_cache(maxsize=1)
 def load_library() -> dict[str, dict]:
-    """The per-kind component records."""
-    return _data()["components"]
+    """The per-kind records, with generic keywords backed by their fixed shapes."""
+    records = dict(_data()["components"])
+    for kind in _CONVENTIONS:
+        base = convention_kind(kind, {})
+        if base in records and kind not in records:
+            records[kind] = {**records[base], "display_name": kind.capitalize(), "tikz": kind}
+    return records
 
 
 def origin_svg() -> tuple[float, float]:
@@ -125,8 +155,22 @@ def _active_variant_names(kind: str, variants: dict[str, bool]) -> set[str]:
     return active
 
 
+def effective_variants(comp: "Component") -> dict[str, bool]:
+    if comp.kind not in ("pmos", "pmosd", "nmos", "nmosd"):
+        return comp.variants
+    style = comp.document_style
+    flags = dict(comp.variants)
+    if "arrowmos" not in flags and style.get("tripoles/mos style") == "arrows":
+        flags["arrowmos"] = True
+    if comp.kind.startswith("p") and not any(flags.get(k) for k in ("nocircle", "emptycircle")):
+        circle = style.get("tripoles/pmos style")
+        if circle in ("nocircle", "emptycircle"):
+            flags[circle] = True
+    return flags
+
+
 def accessory_record(comp: "Component") -> dict:
-    return _accessory_record(comp.kind, comp.variants)
+    return _accessory_record(comp.kind, effective_variants(comp))
 
 
 def _accessory_record(kind: str, variants: dict[str, bool]) -> dict:
@@ -134,7 +178,11 @@ def _accessory_record(kind: str, variants: dict[str, bool]) -> dict:
     if not records or not variants:
         return {}
     key = "|".join(sorted(_active_variant_names(kind, variants)))
-    return records.get(key, {})
+    record = records.get(key, {})
+    if "pin_set" in record:
+        sets = load_library()[kind]["accessory_pin_sets"]
+        return {**record, "pins": sets[record["pin_set"]]}
+    return record
 
 
 def variant_tikz(kind: str, variants: dict[str, bool]) -> tuple[str, list[str]]:
@@ -180,7 +228,10 @@ def dot_marks(comp: "Component") -> list[dict]:
     out: list[dict] = []
     for v in variant_specs(comp.kind):
         if v.get("mode") == "dot" and comp.variants.get(v["name"]):
-            out.append({"anchor": v["token"], "offset": tuple(v.get("offset", (0.0, 0.0)))})
+            offset = v.get("offset", (0.0, 0.0))
+            if comp.native:
+                offset = next((p["offset"] for p in comp.native.pins if p["anchor"] == v["token"]), offset)
+            out.append({"anchor": v["token"], "offset": tuple(offset)})
     return out
 
 
@@ -252,7 +303,7 @@ def style_axis(kind: str) -> str | None:
 def style_value(axis: str, doc_style: dict | None) -> str:
     """The chosen value for *axis* in a document's style map, clamped to a known value
     (defaulting to the axis default — i.e. ``american``)."""
-    val = (doc_style or {}).get(axis)
+    val = controls.effective_style(doc_style or {}).get(axis)
     return val if val in STYLE_AXES.get(axis, {}) else STYLE_DEFAULT.get(axis, "")
 
 
@@ -313,7 +364,7 @@ def supports_invert(comp: "Component") -> bool:
     from app.components.registry import REGISTRY
     definition = REGISTRY.get(comp.kind)
     kind = (definition.base_kind if definition else None) or comp.kind
-    return load_library().get(kind, {}).get("emission") == "path"
+    return bool(definition and definition.mode == "path") or load_library().get(kind, {}).get("emission") == "path"
 
 
 def seven_segment_record(comp: Component) -> dict:
@@ -331,19 +382,55 @@ def resolved_pins(comp: "Component") -> list[PinDef]:
     Multi-parameter kinds (mux/demux) carry their measured pins per value-combo in
     ``n_data[...]["pins"]``; single-parameter logic gates compute theirs from the
     input template (:func:`param_pins`)."""
+    if comp.native is not None:
+        dots = {v["token"] for v in variant_specs(comp.kind) if v.get("mode") == "dot"}
+        pins = [PinDef(p["name"], tuple(p["offset"])) for p in comp.native.pins if p["name"] not in dots]
+        if comp.invert and supports_invert(comp):
+            span = comp.native.default_span[0]
+            pins[2:] = [PinDef(p.name, (span - p.offset[0], p.offset[1])) for p in pins[2:]]
+        return pins
+    fixed = convention_kind(comp.kind, comp.document_style)
+    if fixed != comp.kind:
+        from dataclasses import replace
+        original = replace(comp, kind=fixed)
+        original.document_style = comp.document_style
+        return resolved_pins(original)
     accessory_pins = (seven_segment_record(comp) or accessory_record(comp)).get("pins")
     if accessory_pins:
-        return [PinDef(p["name"], tuple(p["offset"])) for p in accessory_pins]
+        return _scaled_node_pins(comp, accessory_pins)
     specs = param_specs(comp.kind)
     if not specs:
         from app.components.registry import REGISTRY
         defn = REGISTRY.get(comp.kind)
         pins = list(defn.pins) if defn else []
         sx, sy, wiper = resistors.body_transform(comp)
+        if comp.kind in controls.CAPACITORS | controls.INDUCTORS:
+            style = style_value("inductors", comp.document_style)
+            sx, sy, _ = controls.dimensions(comp, style)
+            if comp.kind in ("vL", "sL"):
+                center = defn.default_span[0] / 2
+                for i, pin in enumerate(pins[2:], start=2):
+                    dx, dy = controls.inductor_auxiliary_offset(comp, style, pin.name)
+                    pins[i] = PinDef(pin.name, (center + dx, dy))
+                sx = sy = 1
+            if comp.kind == "variable capacitor":
+                sx *= controls.capacitor_wiper_scale(comp)
+            if comp.kind in ("L", "cute choke"):
+                pins = [PinDef(p.name, (p.offset[0], controls.coil_midtap(comp, style)))
+                        if p.name == "midtap" else p for p in pins]
+        if comp.kind not in controls.CAPACITORS | controls.INDUCTORS | resistors.KINDS:
+            scale = controls.class_scale(comp)
+            if scale != 1:
+                if load_library().get(comp.kind, {}).get("emission") == "path":
+                    sx = sy = scale
+                else:
+                    pins = [PinDef(pin.name, (pin.offset[0] * scale, pin.offset[1] * scale))
+                            for pin in pins]
         if defn and pins[2:] and (sx, sy, wiper) != (1.0, 1.0, 0.0):
             center = defn.default_span[0] / 2
             pins[2:] = [PinDef(pin.name, (center + (pin.offset[0] - center) * sx + wiper,
-                                          pin.offset[1] * sy)) for pin in pins[2:]]
+                                          pin.offset[1] if pin.name == "midtap" else pin.offset[1] * sy))
+                        for pin in pins[2:]]
         if defn and comp.invert and supports_invert(comp):
             span = defn.default_span[0]
             pins[2:] = [PinDef(pin.name, (span - pin.offset[0], pin.offset[1]))
@@ -351,9 +438,13 @@ def resolved_pins(comp: "Component") -> list[PinDef]:
         return pins
     nd = param_n_data(comp)
     if nd and "pins" in nd:                      # measured-pins (mux/demux)
-        return [PinDef(name=p["name"], offset=tuple(p["offset"])) for p in nd["pins"]]
-    return [PinDef(name=p["name"], offset=tuple(p["offset"]))   # template (gates)
-            for p in param_pins(specs[0], param_value(comp))]
+        return _scaled_node_pins(comp, nd["pins"])
+    return _scaled_node_pins(comp, param_pins(specs[0], param_value(comp)))
+
+
+def _scaled_node_pins(comp, pins):
+    scale = controls.class_scale(comp)
+    return [PinDef(p["name"], (p["offset"][0] * scale, p["offset"][1] * scale)) for p in pins]
 
 
 def param_geometry_suffix(comp: "Component") -> str:
@@ -508,6 +599,8 @@ def separate_node_label(comp: "Component") -> bool:
     with it; a chip instead counter-rotates its inline text with ``\\rotatebox``)
     and for the terminal kinds whose label anchor and position are user-selectable."""
     from app.components.model import POSITIONABLE_LABEL_KINDS
+    if comp.native and comp.native.text_anchor is not None:
+        return True
     if comp.mirror or comp.mirror_v or comp.kind in POSITIONABLE_LABEL_KINDS:
         return True
     return comp.rotation % 360 != 0 and not has_chip_pin_numbers(comp.kind)
@@ -536,6 +629,8 @@ def node_label_anchor(comp: "Component") -> str:
         return "center"
     defn = REGISTRY.get(comp.kind)
     tx, ty = defn.text_anchor if defn is not None else (0.0, 0.0)
+    if comp.native and comp.native.text_anchor is not None:
+        tx, ty = comp.native.text_anchor
     dx, dy = rotate_vector(tx, ty, comp.rotation)   # canvas frame, +y down
     if comp.mirror:
         dx = -dx
@@ -722,6 +817,12 @@ def snap_quarter(v: float) -> float:
 
 def _pin_anchor_map(comp: "Component") -> dict[str, str]:
     """Map each pin name to its CircuiTikZ anchor name for *comp*'s kind."""
+    if comp.native is not None:
+        return {p["name"]: p["anchor"] for p in comp.native.pins if p.get("anchor")}
+    fixed = convention_kind(comp.kind, comp.document_style)
+    if fixed != comp.kind:
+        from dataclasses import replace
+        return _pin_anchor_map(replace(comp, kind=fixed))
     nd = accessory_record(comp) or param_n_data(comp)
     if nd and "pins" in nd:                  # measured-pins (mux/demux)
         return {p["name"]: p.get("anchor", p["name"]) for p in nd["pins"]}

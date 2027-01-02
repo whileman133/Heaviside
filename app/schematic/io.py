@@ -30,6 +30,7 @@ from app.components.model import (
     FontedComponent,
     RectComponent,
     StyledComponent,
+    SymbolComponent,
 )
 from app.components.registry import REGISTRY
 from app.components.style import split_top_level
@@ -54,7 +55,7 @@ def _split_off_l_slot(options: str) -> tuple[str, str]:
         elif seg.strip():
             kept.append(seg.strip())
     return l_value, ", ".join(kept)
-from app.schematic.model import LABEL_STYLES, WIRE_HOP_MODES, Schematic, Wire
+from app.schematic.model import LABEL_STYLES, WIRE_HOP_MODES, Schematic, Wire, wire_crossings
 from app.schematic.validate import validate
 
 # File-format version written by the current code.  Distinct from the spec
@@ -118,12 +119,16 @@ from app.schematic.validate import validate
 #: load unchanged (absent fields default to empty).
 #: 0.14 records path inversion, arc settings, label placement, and component options.
 #: 0.15 adds label color and gap, rectangle interior text, and fill opacity.
-_FORMAT_VERSION: str = "0.15"
+#: 0.16 extends fill opacity to styled components and defaults new fills to 0.5.
+#: 0.17 saves wire color and measured geometry and pins for configured symbols.
+#: 0.18 adds crossing overrides, measured text anchors and reusable definitions.
+#: 0.19 uses stable crossing keys and records opacity explicitly for filled shapes.
+_FORMAT_VERSION: str = "0.19"
 
 # File-format versions this loader accepts. Extend when new versions are defined.
 _KNOWN_VERSIONS: set[str] = {
     "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "0.10", "0.11",
-    "0.12", "0.13", "0.14", "0.15",
+    "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19",
 }
 
 # Refuse to parse implausibly large files (a real schematic is a few hundred KB
@@ -289,6 +294,7 @@ def _schematic_to_dict(s: Schematic) -> dict[str, Any]:
             "voltage_style": s.voltage_style,
             "current_style": s.current_style,
             "symbol_style": dict(s.symbol_style),
+            **({"crossing_modes": dict(s.crossing_modes)} if s.crossing_modes else {}),
             "siunitx": s.siunitx,
             "preamble": s.preamble,
             "mark_unconnected_pins": s.mark_unconnected_pins,
@@ -325,6 +331,8 @@ def _custom_spec_to_dict(spec: CustomComponentSpec) -> dict[str, Any]:
         "default_span": list(spec.default_span),
         "geometry": spec.geometry,
         "ctikz_version": spec.ctikz_version,
+        **({"mode": spec.mode, "definition": spec.definition} if spec.mode else {}),
+        **({"text_anchor": list(spec.text_anchor)} if spec.text_anchor is not None else {}),
     }
 
 
@@ -350,7 +358,7 @@ def _component_to_dict(c: Component) -> dict[str, Any]:
     if isinstance(c, RectComponent):
         for field, default in (("rect_text", ""), ("rect_text_color", ""),
                                ("rect_text_anchor", "center"),
-                               ("rect_text_align", "center"), ("fill_opacity", 1.0)):
+                               ("rect_text_align", "center")):
             if getattr(c, field) != default:
                 d[field] = getattr(c, field)
     # Node-style {…} slot text; omitted when empty (the common case).
@@ -373,6 +381,8 @@ def _component_to_dict(c: Component) -> dict[str, Any]:
         d["variants"] = active
     # Integer parameters for a parametric kind (e.g. {"inputs": 4}); omitted when
     # none set (the kind's default applies).
+    if c.native is not None:
+        d["native"] = _custom_spec_to_dict(c.native)
     if c.params:
         d["params"] = {name: int(v) for name, v in c.params.items()}
     # Unified stroke/outline width (symbols and block kinds), omitted at the
@@ -389,6 +399,8 @@ def _component_to_dict(c: Component) -> dict[str, Any]:
         # with block-diagram connections ON so its edge wires stay attached.
         d["wire_connections"] = bool(c.wire_connections)
     if isinstance(c, StyledComponent):
+        if c.fill_color or c.fill_opacity != StyledComponent.fill_opacity:
+            d["fill_opacity"] = c.fill_opacity
         if c.fill_color:
             d["fill_color"] = c.fill_color
         if c.line_style:
@@ -416,6 +428,8 @@ def _wire_to_dict(w: Wire) -> dict[str, Any]:
     }
     # Only persist style fields when they differ from the defaults, keeping
     # plain wires' JSON unchanged and backward-compatible.
+    if w.line_color:
+        d["line_color"] = w.line_color
     if w.line_style:
         d["line_style"] = w.line_style
     if w.line_width != 0.4:
@@ -503,13 +517,6 @@ def _dict_to_schematic(data: dict) -> Schematic:
     if not isinstance(name, str):
         raise SchematicLoadError("Field 'name' must be a string")
 
-    raw_components = _require(data, "components", "schematic")
-    if not isinstance(raw_components, list):
-        raise SchematicLoadError("Field 'components' must be an array")
-    components = [
-        _dict_to_component(c, i) for i, c in enumerate(raw_components)
-    ]
-
     raw_wires = _require(data, "wires", "schematic")
     if not isinstance(raw_wires, list):
         raise SchematicLoadError("Field 'wires' must be an array")
@@ -571,7 +578,14 @@ def _dict_to_schematic(data: dict) -> Schematic:
             if spec is not None:
                 custom_components[str(key)] = spec
 
-    return Schematic(
+    raw_components = _require(data, "components", "schematic")
+    if not isinstance(raw_components, list):
+        raise SchematicLoadError("Field 'components' must be an array")
+    components = [
+        _dict_to_component(c, i, version, custom_components) for i, c in enumerate(raw_components)
+    ]
+
+    schematic = Schematic(
         version=version,
         name=name,
         components=components,
@@ -580,6 +594,8 @@ def _dict_to_schematic(data: dict) -> Schematic:
         voltage_style=_style("voltage_style"),
         current_style=_style("current_style"),
         symbol_style=symbol_style,
+        crossing_modes={k: v for k, v in config.get("crossing_modes", {}).items()
+                        if v in ("plain", "jump")} if isinstance(config.get("crossing_modes"), dict) else {},
         siunitx=siunitx,
         preamble=preamble,
         mark_unconnected_pins=mark_unconnected_pins,
@@ -589,6 +605,14 @@ def _dict_to_schematic(data: dict) -> Schematic:
         diode_scale=diode_scale,
         custom_components=custom_components,
     )
+
+    if version == "0.18" and schematic.crossing_modes:
+        modes = schematic.crossing_modes
+        schematic.crossing_modes = {
+            hop.key: modes[hop.legacy_key] for hop in wire_crossings(schematic)
+            if hop.legacy_key in modes
+        }
+    return schematic
 
 
 def _dict_to_custom_spec(data: Any) -> CustomComponentSpec | None:
@@ -616,7 +640,16 @@ def _dict_to_custom_spec(data: Any) -> CustomComponentSpec | None:
             })
         bbox = tuple(float(v) for v in data.get("bbox", (0.0, 0.0, 0.0, 0.0)))
         span = tuple(float(v) for v in data.get("default_span", (0.0, 0.0)))
+        mode = data.get("mode", "")
+        if mode not in ("", "block", "node", "path"):
+            return None
+        definition = str(data.get("definition", ""))
+        if mode in ("node", "path", "block"):
+            from app.components.blocks import validate_definition
+            validate_definition(mode, base_kind, definition)
         return CustomComponentSpec(
+            mode=mode, definition=definition,
+            text_anchor=tuple(map(float, data["text_anchor"])) if "text_anchor" in data else None,
             name=name,
             display_name=str(data.get("display_name", name)),
             category=str(data.get("category", "Custom")),
@@ -634,7 +667,9 @@ def _dict_to_custom_spec(data: Any) -> CustomComponentSpec | None:
         return None
 
 
-def _dict_to_component(data: Any, index: int) -> Component:
+def _dict_to_component(
+    data: Any, index: int, version: str, custom_components: dict[str, CustomComponentSpec],
+) -> Component:
     ctx = f"components[{index}]"
     if not isinstance(data, dict):
         raise SchematicLoadError(f"{ctx} must be an object")
@@ -726,8 +761,11 @@ def _dict_to_component(data: Any, index: int) -> Component:
         _finite(span_override[0], f"{ctx}.span_override")
         _finite(span_override[1], f"{ctx}.span_override")
 
-    defn = REGISTRY.get(kind)
-    cls = defn.component_class if defn is not None else Component
+    if kind in custom_components:
+        cls = SymbolComponent
+    else:
+        defn = REGISTRY.get(kind)
+        cls = defn.component_class if defn is not None else Component
 
     # Active variants (generic).  Read the new `variants` map, plus the legacy
     # `filled` / `body_diode` keys for back-compat with pre-variants `.hv` files.
@@ -799,7 +837,6 @@ def _dict_to_component(data: Any, index: int) -> Component:
             if not isinstance(value, str) or value not in allowed:
                 raise SchematicLoadError(f"{ctx}.{field} has an invalid value")
             kwargs[field] = value
-        kwargs["fill_opacity"] = _bounded_float(data, "fill_opacity", 1.0, 1.0, ctx)
 
     # Older files omit z_order for plain components.
     raw_z = data.get("z_order", 0)
@@ -820,7 +857,19 @@ def _dict_to_component(data: Any, index: int) -> Component:
         # Absent ⇒ a pre-0.12 file, where every box edge was connectable.
         kwargs["wire_connections"] = bool(data.get("wire_connections", True))
 
+    if "native" in data:
+        native = _dict_to_custom_spec(data["native"])
+        base = custom_components[kind].base_kind if kind in custom_components else kind
+        if native is None or native.base_kind != base or not issubclass(cls, SymbolComponent):
+            raise SchematicLoadError(f"{ctx}.native is not a valid symbol configuration")
+        kwargs["native"] = native
+
     if issubclass(cls, StyledComponent):
+        # Preserve existing fills when the old format omitted full opacity.
+        # Only these versions omitted a half-opacity default. Newer files
+        # always store opacity with a fill, including the fully opaque case.
+        default_opacity = 0.5 if version in ("0.16", "0.17", "0.18") else 1.0
+        kwargs["fill_opacity"] = _bounded_float(data, "fill_opacity", default_opacity, 1.0, ctx)
         kwargs["fill_color"] = str(data.get("fill_color", ""))
         kwargs["line_style"] = str(data.get("line_style", ""))
         kwargs["line_color"] = str(data.get("line_color", ""))
@@ -936,6 +985,7 @@ def _dict_to_wire(data: Any, index: int) -> Wire:
 
     return Wire(
         id=wire_id, points=points, line_style=line_style, line_width=line_width,
+        line_color=_label_string(data, "line_color", ctx),
         no_junction_dots=no_junction_dots, no_termination_dots=no_termination_dots,
         hop_mode=hop_mode,
         start_marker=start_marker, end_marker=end_marker,

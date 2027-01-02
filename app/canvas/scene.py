@@ -87,6 +87,8 @@ from app.canvas import style
 from app.canvas.style import GRID_PX
 from app.canvas.wiregeometry import WireGeometry
 from app.codegen.circuitikz import is_node_style
+from app.components import controls
+from app.components.passives import number_component
 from app.components.registry import ITEM_CLASSES, REGISTRY
 from app.schematic.model import (
     Component,
@@ -186,6 +188,7 @@ class SchematicScene(QGraphicsScene):
     def __init__(self, schematic: Schematic | None = None, parent=None):
         super().__init__(parent)
         self._schematic = schematic or Schematic(version="0.1", name="untitled")
+        self.auto_number_passives = True
         self._stack = UndoStack(self._schematic)
         # Keep the canvas label renderer in step with this document's preamble
         # settings from the outset (covers the startup document, which is never
@@ -273,7 +276,7 @@ class SchematicScene(QGraphicsScene):
         # can pick a template wire (e.g. one with an arrow endpoint) and keep
         # drawing wires in that style.
         self._new_wire_style: dict = {
-            "line_style": "", "line_width": 0.4, "start_marker": "", "end_marker": "",
+            "line_style": "", "line_color": "", "line_width": 0.4, "start_marker": "", "end_marker": "",
         }
 
         # Copy/paste clipboard: deep copies of components and wires. Custom-component
@@ -445,6 +448,7 @@ class SchematicScene(QGraphicsScene):
         if kind not in REGISTRY:
             raise KeyError(f"unknown component kind {kind!r}")
         self._cancel_wire()
+        self._cancel_placement()
         self._place_kind = kind
         self._place_rotation = 0
         self._place_mirror = False
@@ -591,6 +595,9 @@ class SchematicScene(QGraphicsScene):
             mirror=mirror,
             **extra,
         )
+        if self.auto_number_passives:
+            number_component(comp, self._schematic.components)
+        comp.document_style = controls.effective_style(self._schematic.symbol_style)
         place_cmd = PlaceCommand(comp)
         split_cmds = self._split_commands_for(
             {pos for pos in _component_pin_positions(comp)}
@@ -669,6 +676,7 @@ class SchematicScene(QGraphicsScene):
             id=str(uuid.uuid4()),
             points=pts,
             line_style=self._new_wire_style["line_style"],
+            line_color=self._new_wire_style["line_color"],
             line_width=self._new_wire_style["line_width"],
             start_marker=self._new_wire_style["start_marker"],
             end_marker=self._new_wire_style["end_marker"],
@@ -853,6 +861,12 @@ class SchematicScene(QGraphicsScene):
             new_id = str(uuid.uuid4())
             new_comp = copy.deepcopy(comp)
             new_comp.id = new_id
+            new_comp.document_style = controls.effective_style(self._schematic.symbol_style)
+            if self.auto_number_passives:
+                number_component(
+                    new_comp, [*self._schematic.components, *new_comps],
+                    pasted=True,
+                )
             new_comp.position = (comp.position[0] + ox, comp.position[1] + oy)
             cmds.append(PlaceCommand(new_comp))
             new_comp_ids.append(new_id)
@@ -958,7 +972,8 @@ class SchematicScene(QGraphicsScene):
 
     def edit_label_setting(self, component_id: str, field: str, value: str | float) -> None:
         from app.canvas.commands import EditComponentSettingCommand
-        from app.components.model import LABEL_DIRECTIONS, POSITIONABLE_LABEL_KINDS, RectComponent
+        from app.components.shapes import style_capabilities
+        from app.components.model import LABEL_DIRECTIONS, POSITIONABLE_LABEL_KINDS, RectComponent, StyledComponent
 
         comp = self._component_by_id(component_id)
         if comp is None:
@@ -974,8 +989,9 @@ class SchematicScene(QGraphicsScene):
             "rect_text_color": isinstance(comp, RectComponent) and isinstance(value, str),
             "rect_text_anchor": isinstance(comp, RectComponent) and value in LABEL_DIRECTIONS,
             "rect_text_align": isinstance(comp, RectComponent) and value in ("left", "center", "right"),
-            "fill_opacity": isinstance(comp, RectComponent)
-                            and isinstance(value, (int, float)) and 0 <= value <= 1,
+            "fill_opacity": isinstance(comp, StyledComponent)
+                            and isinstance(value, (int, float)) and 0 <= value <= 1
+                            and style_capabilities(comp, self._schematic.symbol_style)[2],
         }
         if allowed.get(field) and getattr(comp, field) != value:
             self._push(EditComponentSettingCommand(comp, field, value))
@@ -987,6 +1003,13 @@ class SchematicScene(QGraphicsScene):
         comp = self._component_by_id(component_id)
         if isinstance(comp, ArcComponent) and field in ARC_FIELDS and getattr(comp, field) != value:
             self._push(EditComponentSettingCommand(comp, field, value))
+
+    def configure_symbol(self, component_id: str, native) -> None:
+        from app.canvas.commands import SetNativeSymbolCommand
+
+        comp = self._component_by_id(component_id)
+        if comp is not None and comp.native != native:
+            self._push(SetNativeSymbolCommand(comp, native))
 
     def edit_component_options(self, component_id: str, new_options: str) -> None:
         """Replace the options string of a component via an undoable EditCommand.
@@ -1235,11 +1258,26 @@ class SchematicScene(QGraphicsScene):
 
         comp = self._component_by_id(component_id)
         if comp is not None and any(comp.variants.get(name, False) != on for name, on in values.items()):
-            self._push(SetAccessoriesCommand(comp, values))
+            if comp.kind == "bare7seg" and comp.native:
+                from app.components.custom import update_display
+                spec = update_display(comp, variants=values)
+                with self.batch("Display"):
+                    self._push(SetAccessoriesCommand(comp, values))
+                    self.configure_symbol(comp.id, spec)
+            else:
+                self._push(SetAccessoriesCommand(comp, values))
 
     def set_component_param(self, component_id: str, name: str, value: int) -> None:
         """Set a named integer parameter on a component (undoable, generic)."""
-        self._push(SetParamCommand(component_id, name, value))
+        comp = self._component_by_id(component_id)
+        if comp and comp.kind == "bare7seg" and comp.native:
+            from app.components.custom import update_display
+            spec = update_display(comp, params={name: value})
+            with self.batch("Display"):
+                self._push(SetParamCommand(component_id, name, value))
+                self.configure_symbol(comp.id, spec)
+        else:
+            self._push(SetParamCommand(component_id, name, value))
 
     def set_fill_color(self, component_id: str, new_fill: str) -> None:
         """Set fill_color on a StyledComponent (bipole or rect) via an undoable command."""
@@ -1337,6 +1375,14 @@ class SchematicScene(QGraphicsScene):
     def _wire_by_id(self, wire_id: str):  # noqa: ANN201
         return next((w for w in self._schematic.wires if w.id == wire_id), None)
 
+    def set_wire_line_color(self, wire_id: str, color: str) -> None:
+        from app.canvas.commands import SetWireColorCommand
+
+        wire = self._wire_by_id(wire_id)
+        if wire is not None and wire.line_color != color:
+            self._new_wire_style["line_color"] = color
+            self._push(SetWireColorCommand(wire, color))
+
     def set_wire_line_style(self, wire_id: str, new_style: str) -> None:
         """Set line_style on a wire via an undoable command (no-op if unchanged)."""
         from app.canvas.commands import SetWireLineStyleCommand
@@ -1372,6 +1418,13 @@ class SchematicScene(QGraphicsScene):
         if wire is None or wire.no_termination_dots == value:
             return
         self._push(SetWireNoTerminationDotsCommand(wire_id, value, wire.no_termination_dots))
+
+    def set_crossing_mode(self, key: str, mode: str) -> None:
+        from app.canvas.commands import SetCrossingCommand
+
+        old = self._schematic.crossing_modes.get(key, "")
+        if mode in ("", "plain", "jump") and old != mode:
+            self._push(SetCrossingCommand(key, mode, old))
 
     def set_wire_hop_mode(self, wire_id: str, mode: str) -> None:
         """Set a wire's hop_mode (``""``/``"never"``/``"always"``) undoably (§6.4).
@@ -1810,9 +1863,7 @@ class SchematicScene(QGraphicsScene):
         # once here (mirrors junction_points) and fed to items like locked_indices.
         # Default-mode wires hop only when the global preference is on; per-wire
         # hop_mode overrides ("always"/"never") apply either way, so always run.
-        hops_by_wire: dict[str, list] = {}
-        for hop in wire_crossings(self._schematic, default_on=self._schematic.line_hops):
-            hops_by_wire.setdefault(hop.wire_id, []).append(hop)
+        hops_by_wire, gaps_by_wire = self._wire_decorations(self._schematic)
         for wire in self._schematic.wires:
             item = self._wire_items.get(wire.id)
             if item is None:
@@ -1827,6 +1878,7 @@ class SchematicScene(QGraphicsScene):
                 item.update()
             item.setZValue(wire.z_order)         # keep layering in sync with model
             item.hops = hops_by_wire.get(wire.id, [])
+            item.gaps = gaps_by_wire.get(wire.id, [])
             # Mark which vertices are locked (endpoints sitting on a pin), so
             # the item only draws grab handles on draggable vertices.
             item.locked_indices = {
@@ -1877,6 +1929,18 @@ class SchematicScene(QGraphicsScene):
                 self.addItem(pc)
                 self._pin_circle_items[coord] = pc
 
+        from app.components.controls import numeric
+        settings = controls.effective_style(self._schematic.symbol_style)
+        radius = numeric(settings, "nodes width", 0.04) * numeric(settings, "bipoles/length", 1.4) * GRID_PX
+        for group, pole in ((self._junction_items, "full"), (self._open_circle_items, "open"),
+                            (self._pin_circle_items, "open")):
+            for marker in group.values():
+                marker.prepareGeometryChange()
+                marker.R = radius
+                marker.fill_opacity = max(0, min(1, numeric(settings, f"poles/{pole} fill opacity", 1)))
+                marker.fill_color = settings.get("open poles fill", "")
+                marker.update()
+
         # Gate interactivity on the current mode (newly created items are
         # movable/selectable by default).
         self._apply_item_flags()
@@ -1911,6 +1975,7 @@ class SchematicScene(QGraphicsScene):
             if w is not None:
                 self._new_wire_style = {
                     "line_style": w.line_style,
+                    "line_color": w.line_color,
                     "line_width": w.line_width,
                     "start_marker": w.start_marker,
                     "end_marker": w.end_marker,
@@ -2037,6 +2102,13 @@ class SchematicScene(QGraphicsScene):
             gu, raw_gu=self.scene_to_gu(scene_pos)
         )
         return target
+
+    def _rectangle_span(self, end: tuple[float, float]) -> tuple[float, float] | None:
+        """A click or a drag along one grid line keeps the default box size."""
+        assert self._place_start_gu is not None
+        dx = end[0] - self._place_start_gu[0]
+        dy = end[1] - self._place_start_gu[1]
+        return (dx, dy) if dx and dy else None
 
     def _place_span_click(self, gu: tuple[float, float]) -> None:
         """Handle a left-click while placing a span annotation (open/short).
@@ -2242,6 +2314,13 @@ class SchematicScene(QGraphicsScene):
         self._schematic.mark_junctions = enabled
         self._rebuild_items()
 
+    def _wire_decorations(self, schematic):
+        hops, gaps = {}, {}
+        for hop in wire_crossings(schematic, default_on=self._schematic.line_hops):
+            hops.setdefault(hop.wire_id, []).append(hop)
+            gaps.setdefault(hop.crossed_wire_id, []).append(hop)
+        return hops, gaps
+
     def _refresh_preview_hops(self, extra_wires: tuple = ()) -> dict:
         """Recompute line-hops against the *live* (in-gesture) geometry (§6.4).
 
@@ -2267,18 +2346,20 @@ class SchematicScene(QGraphicsScene):
             version=self._schematic.version,
             name=self._schematic.name,
             components=self._schematic.components,
+            symbol_style=self._schematic.symbol_style,
+            crossing_modes=self._schematic.crossing_modes,
             wires=eff,
         )
-        grouped: dict[str, list] = {}
-        for hop in wire_crossings(snapshot, default_on=self._schematic.line_hops):
-            grouped.setdefault(hop.wire_id, []).append(hop)
+        grouped, gaps = self._wire_decorations(snapshot)
         for w in self._schematic.wires:
             item = self._wire_items.get(w.id)
             if item is None:
                 continue
             new = grouped.get(w.id, [])
-            if item.hops != new:
+            if item.hops != new or item.gaps != gaps.get(w.id, []):
+                item.prepareGeometryChange()
                 item.hops = new
+                item.gaps = gaps.get(w.id, [])
                 item.update()
         return grouped
 
@@ -2706,6 +2787,10 @@ class SchematicScene(QGraphicsScene):
             elif (self._place_stretch is not None
                   and event.buttons() & Qt.LeftButton):
                 self._update_place_stretch(self._span_snap_target(event.scenePos()))
+            elif self._place_kind == "rect" and self._place_start_gu is not None:
+                if self._ghost is not None:
+                    span = self._rectangle_span(gu) or REGISTRY["rect"].default_span
+                    self._ghost.set_preview_span(span)
             elif self._place_kind in _SPAN_PLACE_KINDS:
                 # The ghost only exists (and stretches) once the origin is set.
                 if self._place_start_gu is not None:
@@ -2878,6 +2963,18 @@ class SchematicScene(QGraphicsScene):
         paste_at = self.snap_point_gu(event.scenePos())
 
         menu = QMenu(event.widget())
+        here = event.scenePos()
+        for hop in wire_crossings(self._schematic, default_on=True):
+            if (self.gu_to_scene(*hop.point) - here).manhattanLength() > 12:
+                continue
+            crossing = menu.addMenu("Crossing")
+            for label, mode in (("Automatic", ""), ("Plain gap", "plain"), ("Jump", "jump")):
+                action = crossing.addAction(label)
+                action.setCheckable(True)
+                action.setChecked(self._schematic.crossing_modes.get(hop.key, "") == mode)
+                action.triggered.connect(lambda checked, k=hop.key, m=mode: self.set_crossing_mode(k, m))
+            menu.addSeparator()
+            break
         act_cut = menu.addAction("Cut")
         act_copy = menu.addAction("Copy")
         act_paste = menu.addAction("Paste")
@@ -2955,12 +3052,18 @@ class SchematicScene(QGraphicsScene):
                 if self._place_start_gu is not None:
                     self._place_start_gu = None
                     self._cancel_ghost()
+                    if self._place_kind == "rect":
+                        self._spawn_ghost("rect")
+                        self._move_ghost(gu)
                 else:
                     self.set_mode(Mode.SELECT)
                 event.accept()
                 return
             if event.button() == Qt.LeftButton and self._place_kind:
-                if self._place_kind in _SPAN_PLACE_KINDS:
+                if self._place_kind == "rect":
+                    self._place_start_gu = gu
+                    self._move_ghost(gu)
+                elif self._place_kind in _SPAN_PLACE_KINDS:
                     self._place_span_click(self._span_snap_target(event.scenePos()))
                 else:
                     placed = self.place_component(
@@ -3154,6 +3257,16 @@ class SchematicScene(QGraphicsScene):
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent) -> None:  # noqa: N802
+        if (self._mode == Mode.PLACE and self._place_kind == "rect"
+                and self._place_start_gu is not None and event.button() == Qt.LeftButton):
+            end = self.snap_point_gu(event.scenePos())
+            self.place_component("rect", self._place_start_gu,
+                                 span_override=self._rectangle_span(end))
+            self._place_start_gu = None
+            self._spawn_ghost("rect")
+            self._move_ghost(end)
+            event.accept()
+            return
         if (self._mode == Mode.PLACE and self._place_stretch is not None
                 and event.button() == Qt.LeftButton):
             self._finish_place_stretch(event.scenePos())
@@ -3404,7 +3517,7 @@ class SchematicScene(QGraphicsScene):
                     # (its node[…] options are inspector-only); every other kind
                     # edits its options.
                     comp = it.component
-                    if is_node_style(comp.kind):
+                    if comp.kind == "arc" or is_node_style(comp.kind):
                         it.begin_node_text_edit()
                     else:
                         it.begin_options_edit()

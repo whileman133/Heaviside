@@ -1,5 +1,5 @@
 {
-  "version": "0.15",
+  "version": "0.19",
   "name": "untitled",
   "config": {
     "voltage_style": "american",
@@ -27,7 +27,8 @@
       "options": "",
       "variants": {
         "body_diode": true
-      }
+      },
+      "fill_opacity": 0.5
     },
     {
       "id": "c1850080-08ff-46cf-8d8c-eca107701127",
@@ -38,7 +39,8 @@
       ],
       "rotation": 0,
       "mirror": false,
-      "options": ""
+      "options": "",
+      "fill_opacity": 0.5
     },
     {
       "id": "6a04e3bf-b6ec-43a9-97e5-3673b94c5598",
@@ -49,7 +51,8 @@
       ],
       "rotation": 0,
       "mirror": false,
-      "options": "l=$L$, i=$i_\\mathrm{L}$"
+      "options": "l=$L$, i=$i_\\mathrm{L}$",
+      "fill_opacity": 0.5
     },
     {
       "id": "a216dd94-bf77-4175-8187-68162c919006",
@@ -60,7 +63,8 @@
       ],
       "rotation": 0,
       "mirror": false,
-      "options": "l=$D$"
+      "options": "l=$D$",
+      "fill_opacity": 0.5
     },
     {
       "id": "f14f70ec-ced9-4184-ab71-25c6d4074a6d",
@@ -75,7 +79,8 @@
       "label_offset": [
         -211.140625,
         43.5
-      ]
+      ],
+      "fill_opacity": 0.5
     },
     {
       "id": "5f667cd1-1fd9-483f-9b3a-caa13b355e5c",
@@ -86,7 +91,8 @@
       ],
       "rotation": 90,
       "mirror": false,
-      "options": "l_=$C$"
+      "options": "l_=$C$",
+      "fill_opacity": 0.5
     },
     {
       "id": "da4774f7-e9a2-42a0-a17a-26350f419732",
@@ -109,7 +115,8 @@
       ],
       "rotation": 90,
       "mirror": false,
-      "options": "l_=$R_\\mathrm{L}$, v^=$V_\\mathrm{out}$"
+      "options": "l_=$R_\\mathrm{L}$, v^=$V_\\mathrm{out}$",
+      "fill_opacity": 0.5
     }
   ],
   "wires": [

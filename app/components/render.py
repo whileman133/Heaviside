@@ -191,10 +191,48 @@ def measure_anchors(tikz_keyword: str, anchors: list[str], *, border_pt: int = 1
     body = rf"\node[{tikz_keyword}] (X) at (0,0) {{}};"
     _svg, log = render_svg(body, border_pt=border_pt, node_id="X", anchors=anchors,
                            ctikzset=ctikzset or [])
+    return _parse_anchors(log)
+
+
+def _parse_anchors(log: str) -> dict[str, tuple[float, float]]:
     out: dict[str, tuple[float, float]] = {}
     for name, xs, ys in _ANCHOR_RE.findall(log):
         out[name] = (round(float(xs) / TEXPT_PER_GU, 4), round(-float(ys) / TEXPT_PER_GU, 4))
     return out
+
+
+# Query the saved node macros in the same render as the SVG. CircuiTikZ uses
+# these lists to draw the leads. A hidden pin still has an anchor on the body,
+# so testing whether an anchor exists would include hidden pins.
+_MUX_PIN_DUMP = r"""
+\makeatletter
+\pgf@sh@ma@X
+\def\hvMuxPins#1#2#3{%
+  \pgf@circ@count@a=1
+  \pgfmathloop
+  \ifnum\pgf@circ@count@a<\numexpr#2+1\relax
+    \pgf@circ@if@num@in@list#3\pgf@circ@count@a{%
+      \pgfpointanchor{X}{#1pin \the\pgf@circ@count@a}%
+      \typeout{HVANCHOR #1pin \the\pgf@circ@count@a\space= \the\pgf@x , \the\pgf@y}%
+    }{}%
+    \advance\pgf@circ@count@a by 1
+  \repeatpgfmathloop
+}
+\hvMuxPins{l}{\NL}{\pgf@circ@Lpins@list}
+\hvMuxPins{r}{\NR}{\pgf@circ@Rpins@list}
+\hvMuxPins{t}{\NT}{\pgf@circ@Tpins@list}
+\hvMuxPins{b}{\NB}{\pgf@circ@Bpins@list}
+\typeout{HVMUXDONE}
+\makeatother
+"""
+
+
+def render_mux_pins(body: str, *, border_pt: int, ctikzset: list[str]) -> tuple[str, str, dict]:
+    """Render a muxdemux node named X and measure its visible pins in GU."""
+    svg, log = render_svg(body + _MUX_PIN_DUMP, border_pt=border_pt, ctikzset=ctikzset)
+    if "HVMUXDONE" not in log or any(line.startswith("!") for line in log.splitlines()):
+        raise RenderError("Could not measure muxdemux pins", log)
+    return svg, log, _parse_anchors(log)
 
 
 #: Text boxes typeset by :func:`measure_inline_text`, as (node position, (width,
@@ -223,9 +261,7 @@ def measure_inline_text(
     it from settings local to the node (``ALU``). Position marks need two
     ``pdflatex`` runs; all nodes share one document.
 
-    A shape is left out if its text has no fixed place: ``oscillator`` and
-    ``gridnode`` compute the anchor from a leftover TeX register, so their text
-    moves with the node's position in the drawing."""
+    A shape is left out if its text moves with the node’s position in the drawing."""
     kinds = list(nodes)
     body: list[str] = []
     for i, kind in enumerate(kinds):

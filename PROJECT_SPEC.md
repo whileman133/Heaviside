@@ -657,9 +657,8 @@ shape's `text` anchor, which for many shapes depends on the size of the text: an
 amp's text moves left by 0.6 of its width, a logic gate's by half, and a `vcc`
 label also moves up by half its height. The measured `inline_text` of each kind
 (`ComponentDef.inline_text`) holds the base point and these factors, and the canvas
-label and its editor apply them (`ComponentItem._layout_node_text`). `oscillator`
-and `gridnode` have no `inline_text`, because CircuiTikZ moves their text with the
-symbol's position in the drawing; their canvas text starts at `text_anchor`. A rotated or mirrored node would turn or mirror
+label and its editor apply them (`ComponentItem._layout_node_text`). The CircuiTikZ 1.8.5 measurements include `oscillator` and `gridnode`.
+A rotated or mirrored node would turn or mirror
 inline text with it, so it emits an empty text argument and a separate upright
 label at `(node_id.text)` instead (`library.separate_node_label`). That label's
 `anchor=` faces away from the symbol (`library.node_label_anchor`): the compass
@@ -881,6 +880,31 @@ geometry and style/labels. Without this the wire would keep its old endpoint —
 now off-grid and on no pin — making the schematic invalid and the CircuiTikZ
 export fail.
 
+**Circuit styles.** The Document panel's **Circuit style** dialog stores explicit
+overrides in `config.symbol_style`. It supports the legacy, romano and example
+presets, class scale, fill and thickness, modifier thickness, reference length,
+border margin, pole settings, crossing defaults and conventions. Class thickness
+is a multiplier independent of the per-symbol stroke in points. The preset is
+applied before explicit settings in the picture. Local settings take precedence.
+The shared resistor and inductor style axes still select the generic shapes.
+Generic diodes, logic ports and gas-filled surge arresters resolve their
+geometry and pin maps from the fixed shape selected by the document convention.
+The corresponding fixed symbols keep their own variants.
+
+**Native symbol settings.** Properties → **Configure symbol…** → **Symbol settings…**
+edits scoped CircuiTikZ keys and options. Render measures the SVG and pins before
+acceptance. A configuration is stored with the individual part, so another
+instance can use the original geometry. Reset restores the library variant.
+Surviving pins are matched by native anchor name, including mux/demux side pins.
+The normal inspector provides direct controls for passive dimensions and coils.
+The symbol settings target CircuiTikZ 1.8.5. Standalone AC and DC symbols,
+multi-anode tubes and remeasured transistor records carry their own version
+independent of the original library. Transistor accessory combinations can
+share a measured pin set. Path endpoints and internal contacts have distinct
+names even when the native shape uses the same anchor name. A free wire
+end aligned with a moved pin returns to the nearest grid point when its old
+alignment is no longer valid. Undo restores the original wire.
+
 ### 5.5 Multi-Terminal Pin Geometry — Alignment Procedure
 
 > **Superseded.** This manual procedure no longer applies to the running app.
@@ -1091,9 +1115,13 @@ not provide, by *customising a base built-in*. The user picks a base kind (e.g.
 `transformer`), supplies scoped `\ctikzset` settings and extra CircuiTikZ options,
 and Heaviside renders that exact configuration through the same measure-and-parse
 pipeline the offline generator uses (`app/components/render.py`) — capturing the
-drawable geometry and **re-measuring the base's named anchors** under the
-customisation (positions can move, the names do not). Anchors come from the
-installed CircuiTikZ; nothing is invented. The creator/editor dialog
+drawable geometry and measuring the named anchors under the customisation.
+Most kinds retain the base pin list. For **custom muxdemux** nodes, Heaviside
+reads the rendered node's counts and active pin lists from CircuiTikZ. It
+measures only the selected leads, including ranges in the four `draw only … pins`
+options. The logical names (`L1`, `R2`, `T1`, `B1`, etc.) retain their side and
+index when labels change. Re-render an older definition in **Edit** to refresh
+its stored pin list. The creator/editor dialog
 (`app/ui/custom_component_dialog.py`) has a **searchable** base picker (an editable,
 contains-match combo over the ~400 base kinds). Capture is an **explicit Render step**:
 **Render** runs `build_custom` *and* compiles a literal LaTeX raster in a background
@@ -1175,6 +1203,12 @@ converts it to a runtime `ComponentDef` (`spec_to_component_def`) whose
 `tikz_keyword`/`label_slots` are inherited from the base and whose `base_kind`,
 `ctikzset`, `extra_options`, and `geometry` carry the customisation.
 
+**Loading and validation.** The reader constructs custom symbols from the
+document's definitions before validating wires. Validation uses the saved
+pin offsets with the instance's rotation and mirror, including the off-grid
+pin lines in §3.1. This works before runtime registration and when another
+open document defines a different part under the same name.
+
 **Runtime registration.** Custom components are document-scoped, so they are injected
 into the registry at runtime rather than baked into the bundled library.
 `registry.sync_runtime_components(schematic)` (called by `scene.set_schematic`, which
@@ -1187,13 +1221,13 @@ the bundled library, so it places through the shared `origin_svg` transform with
 per-component origin. The palette lists custom kinds in the **User Defined** category
 (`refresh_registry`).
 
-**Codegen.** A custom component classifies, references anchors, and uses the
-`tikz_keyword` of its **base kind** — codegen resolves an *effective kind*
+**Codegen.** A custom component takes its classification and
+`tikz_keyword` from its **base kind** — codegen resolves an *effective kind*
 (`_eff_kind`) so the import-time classification tables need no rebuild. Its
 `extra_options` are appended to the node/path bracket, and its scoped `ctikzset` is
 emitted in a local group (`{ \ctikzset{…} \draw …; }`) — both node-style and
-path-style — so the settings do not leak to other components. Because anchor *names*
-are the base's, an anchor reference like a transformer center tap emits unchanged
+path-style — so the settings do not leak to other components. Codegen uses the
+captured pin-to-anchor map for named references, including a transformer center tap
 (`(node_id-L1.midtap)`, §7.6). No preamble macros are needed (Phase 1 customises an
 existing kind; a future raw-TikZ mode would add them).
 
@@ -1229,6 +1263,16 @@ so a saved document is self-describing.
 
 ## 6. Canvas Behavior
 
+**Reusable subcircuits and declared shapes.** Edit → **Create subcircuit from
+selection…** captures built-in parts and wires in a single relative path.
+The dialog proposes free pins and wire ends as external terminals. Blank
+names omit a terminal. Properties → **Edit parameters…** changes the instance's
+label values, indexed by part order. Edit → **Import declared shape…** accepts
+a supported PGF node or CircuiTikZ bipole declaration and named anchors.
+Path endpoints are implicit. The renderer checks the drawing and terminal map
+before registration. These definitions travel with the document as custom
+components and use the existing runtime registry and clipboard workflow.
+
 ### 6.1 Interaction Modes
 
 The canvas operates in one of the following mutually exclusive modes at any time:
@@ -1255,6 +1299,16 @@ vertically and Ctrl + wheel pans horizontally.
 4. Right-click or `Escape` cancels placement and returns to **Select** mode. `Escape` is registered as a **window-level shortcut** so it fires regardless of which widget (palette, canvas, etc.) currently holds keyboard focus — clicking a palette entry to start placement does not require a subsequent click on the canvas before Escape works.
 5. After placement, the canvas remains in **Place** mode for rapid repeated placement of the same component type.
 
+**Automatic references.** By default, placing a resistor, capacitor, inductor, transistor or diode
+assigns the next label in its family, including variants of the same part.
+Each family has its own sequence. Resistors, capacitors, inductors and diodes
+use the path label with prefixes R, C, L and D. Transistors use node text with
+prefix Q. The first resistor gets `l=$R_1$`. Multi-digit
+subscripts use braces. The sequence uses the current document's count and
+highest existing reference. Pasting a numbered part assigns a fresh reference
+while preserving custom labels. Undo and redo restore the stored references.
+The **Appearance** preference affects future placements and pastes only.
+
 **Drag-to-place by length (path symbols, issue #49).** For a length-resizable path
 symbol (`library.is_length_resizable`: R, C, L, diodes, sources, …) the press that
 places it also starts a **drag gesture**, like drawing `(0,0) to[R] (5,0)` in
@@ -1264,6 +1318,12 @@ toward the cursor, and the release commits it.
 - During the drag the placed item is hidden and the ghost previews the stretched part (`_update_place_stretch`). The far end magnet-snaps like a span placement (`_span_snap_target`: pin/wire, else grid).
 - **Rotation** is the 45° step whose axis is closest to the drag (`_stretch_params`, found by trial through `component_pin_positions`, so it honours the placement mirror); **length** is the drag projected on that axis, floored at the natural length (lengthen-only, §5.7), stored in `span_override` unrounded so a 45° drag lands exactly on its end point.
 - On release the default placement is undone and the stretched one placed (`place_component(…, rotation, span_override=(length, 0))`), so the gesture is **one undo step**; Place mode re-arms with the normal ghost. **Escape** mid-drag keeps the default placement (and un-hides it).
+
+**Rectangle placement.** Press at one corner and drag to the opposite corner.
+The ghost previews the signed horizontal and vertical offsets on the minor grid.
+Release commits one rectangle in one undo step and re-arms placement. A click
+or a drag with zero width or height uses the default size. Escape cancels the
+uncommitted rectangle.
 
 **Two-click span placement (voltage/current annotations).** The `open` (voltage)
 and `short` (current) annotations — the resizable two-terminal line kinds in
@@ -1481,9 +1541,9 @@ off-grid pin whose nearest grid node equals the press node still reads as a drag
 
 #### Line-hops
 
-A **line-hop** marks one wire jumping over another where they cross *without connecting*, so the crossing reads unambiguously as "no connection". In the LaTeX output it is a CircuiTikZ **`jump crossing` node** (the package's native crossing facility — see §7.6); on the canvas it is an approximation of that node's hop arc. Like junction dots and open circles it is **pure decoration, derived and never stored** — computed by `wire_crossings(schematic, default_on)` (returns a list of `WireHop(point, wire_id, orientation, seg_index, crossed_wire_id)`, where `crossed_wire_id` is the *other* (hopped-over) wire; `default_on` is the global preference, see "Toggle" below).
+A **line-hop** marks one wire jumping over another where they cross *without connecting*, so the crossing reads unambiguously as "no connection". In the LaTeX output a perpendicular crossing uses a CircuiTikZ **`jump crossing` node** (see §7.6); on the canvas it is an approximation of that node's hop arc. Like junction dots and open circles it is **pure decoration, derived and never stored** — computed by `wire_crossings(schematic, default_on)` (returns a list of `WireHop(point, wire_id, orientation, seg_index, crossed_wire_id)`, where `crossed_wire_id` is the *other* (hopped-over) wire; `default_on` is the global preference, see "Toggle" below).
 
-- **Where.** A hop is placed where a **horizontal** segment of one wire and a **vertical** segment of another cross **strictly interior to both** segments, with **no vertex** of either wire at the point (and, defensively, the point is not a junction or component connection point). Because the editor splits a wire whenever another wire's *endpoint* lands mid-segment, by render time every genuine connection already shares a vertex — so such a vertex-free crossing is provably non-connecting. (All wires are Manhattan, so crossings are always H×V — trivial interval math.)
+- **Where.** A hop is placed where two nonparallel segments of different wires cross **strictly interior to both** segments, with **no vertex** of either wire at the point (and, defensively, the point is not a junction or component connection point). Because the editor splits a wire whenever another wire's *endpoint* lands mid-segment, by render time every genuine connection already shares a vertex — so such a vertex-free crossing is provably non-connecting. Horizontal, vertical and 45° legs all participate.
 - **Which wire hops.** At a crossing, a wire may hop only if its `hop_mode` allows it there: `"never"` can never hop (but may be hopped *over*), `"always"` can always hop, `""` (default) can hop only when the global preference is on. Among the wires allowed to hop, the winner is chosen by **tier** (`"always"` outranks default), then higher `z_order`, then later position in `schematic.wires`. If neither may hop, no crossing is drawn. So `"always"` forces a hop even with the global preference off or a lower `z_order`, and `"never"` cleanly hands the hop to the crossing wire. The hopping wire carries the arc and the crossed wire the gap — on the canvas the arc bulges upward for a horizontal hopper and **left** for a vertical one, matching the CircuiTikZ `jump crossing` node (which is rotated 90° for a vertical hopper, §7.6).
 - **Excluded wires.** A wire with `no_junction_dots=True` (an annotation lead, not a real connection) is excluded from hops in **either** role — neither hopping nor hopped over — paralleling its exclusion from junction dots. (This is distinct from `hop_mode="never"`, which still allows the wire to be hopped over.)
 - **Toggle.** Drawing hops is a **display preference** (`display/line_hops`, §10.8), **on by default** (the schematic-drawing convention). It is passed as the `default_on` argument of `wire_crossings()` — governing only default-mode (`hop_mode==""`) wires, so per-wire `"always"`/`"never"` overrides still apply when it is off. The scene flag `_line_hops` (set via `SchematicScene.set_line_hops`) and `generate(..., mark_line_hops=…)` therefore **always** run the detector and feed each wire item / the LaTeX output its hops (§7.6) — the preference no longer gates the call, only the default-mode wires. In export, each crossing becomes a `jump crossing` node and both wires break to its anchors (§7.6). On the canvas, the hopping wire paints a semicircular arc approximating that node, sized to match it: the half-width to the node anchors is `HOP_HALF_GU` (0.14 GU — **measured** from CircuiTikZ's default `bipoles/crossing/size`, so the on-screen hop lines up with the export) and the arc radius is `HOP_ARC_RADIUS_GU` (0.4·half). The crossed wire's sub-pixel gap is omitted on canvas (the node draws it in export). Each hop is matched to the segment it lies on **by coordinate**, so a hop that no longer falls on the polyline is simply skipped — the same hop list works for committed and live-preview geometry.
@@ -1533,13 +1593,29 @@ defensively so output is always minimal.
 
 Wires do not auto-route around components in v1 — the user routes manually.
 
+Right-click an intersection to choose **Crossing → Automatic**, **Plain gap**
+or **Jump**. The override is keyed by the two wire IDs and the intersection
+coordinate. The canvas derives the gap and arc from the reference length and
+crossing size. A wire can carry its own color and on/off dash lengths.
+
 ### 6.5 Component Properties
 
 - **Double-clicking the options label** on the canvas (the `LabelTextItem` child) activates in-place text editing of the full options string. Committing with **Enter**, **Return**, or by clicking away (focus loss) fires an `EditCommand`; committing empty text clears the options. **Escape** cancels without changes. The label double-click check runs before the component check.
 - **Double-clicking a node-style component** edits its **node text** in place (`ComponentItem._node_text_editor`, a sibling `LabelTextItem` centred where the node text renders, pre-filled with the verbatim `node_text`, committing via `edit_component_node_text` / `EditNodeTextCommand`; Enter/focus-loss commits, Escape cancels). A node-style component's **`node[…]` options are not shown on the canvas and are not editable there** — they are raw CircuiTikZ edited only through the inspector's *Node options* field (showing them beside the node text reads as clutter). So double-clicking either the node body or the node-text label opens the node-text editor; for a **non-node-style** component the body/label still opens the **options** editor (the scene routes by whether `is_node_style(kind)`).
 - **Dragging the options label** repositions it freely within the parent component's coordinate system. On mouse release a `MoveOptionsLabelCommand` is pushed, storing the new `(dx, dy)` component-local pixel offset as `Component.label_offset`. The drag is only possible in **Select** mode.
 - **Double-clicking the component body** in **Select** mode opens an in-place editor **and** emits `SchematicScene.component_double_clicked(component_id)` to open the **Properties Panel** simultaneously. It opens the **options** editor — except for a **node-style component**, where it opens the **node-text** editor (a node's `node[…]` options are inspector-only, never edited on the canvas; §5.4). While editing, all key events (Backspace, Delete, arrows, Escape) are routed to the editor rather than the canvas hotkeys.
-- The **Properties Panel** shows a single `QLineEdit` for the options string, with the component's valid `label_slots` shown as hint text below the field. The field accepts any CircuiTikZ option string verbatim.
+- **CircuiTikZ options** edits the raw options string. For resistors, capacitors
+  and inductors the panel separates **Label**, **Annotation**, **Voltage** and
+  **Current** (`l`, `a`, `v`, `i`) from the remaining options. Editing a field keeps existing
+  side and direction modifiers and leaves other fields alone, including when
+  editing multiple parts. A bare number with an optional SI prefix in Annotation
+  expands using the part's unit. With `siunitx` enabled, examples include
+  `a=100 <\ohm>`, `a=68 <\pF>` and `a=2 <\mH>`. The canvas and coloured
+  labels use the corresponding `\qty` command. The stored options remain
+  ordinary CircuiTikZ text.
+- In the options and in-place editors, typing `$` inserts `$$` with the cursor
+  between the delimiters. Typing `$` before the closing delimiter advances past
+  it. A selection is wrapped in math delimiters and `\$` inserts a literal dollar.
 - Rotation and mirror controls are also in this panel: rotation buttons, **Mirror (horizontal)** and **Mirror (vertical)** (issue #49). A vertical mirror flips the component top-to-bottom about its position (an op amp's +/− inputs swap — CircuiTikZ `yscale=-1`). Because a top-to-bottom flip equals a horizontal mirror plus a 180° turn, it is **folded into the effective orientation**: `rotation`/`mirror` always hold the component's actual orientation (which all geometry — pins, canvas, export — reads unchanged), and `mirror_v` records the user's intent. `MirrorVerticalCommand` sets `mirror_v` and, when it changes, toggles `mirror` and adds 180° to `rotation` (one undo step, exact restore). The inspector shows the user's own values — rotation `rotation − 180°·mirror_v`, horizontal mirror `mirror ≠ mirror_v` — and `scene.rotate_component` / `scene.mirror_component` take user values and fold the flip back in, so e.g. turning the vertical mirror off after rotating returns exactly to the user's rotation and horizontal mirror.
 - **Readable text on mirrored parts** (issue #49). A part's own printed text — flip-flop letters (D/Q/Q̄/CLK/J/K/S/R/T), chip pin numbers, "DSP"/"FFT", adc/dac's A/D, a phase shifter's φ, a thermistor's ϑ — is drawn by CircuiTikZ in the shape's frame, so a reflection prints it mirror-imaged or upside down. `library.TEXT_UNFLIP` lists the kinds whose text needs un-flipping, with how CircuiTikZ treats it: **`upright`** (CircuiTikZ already turns it upright under rotation: flip-flops, latch, dipchip, qfpchip, dsp, fft, adc, dac, phaseshifter, vphaseshifter) or **`body`** (it turns with the part: thRn, thRp). Deliberately absent: text symmetric under a mirror (± of sources and amplifiers, a meter's A/V/Ω, a varistor's U), the en amp's ▷ (it should follow the signal direction), and the European gates (CircuiTikZ already keeps `&`/`≥1`/`=1` unmirrored).
   - *Export:* a mirrored listed part gets a `hv unflip x` or `hv unflip y` node/path option (`library.text_unflip_option`), defined once at the top of the picture only when used (`circuitikz.TEXT_UNFLIP_DEF`). The option redefines PGF's `\pgf@text` *inside that node's option group* (so it is local to that one shape, and needs no `\makeatletter` thanks to `\csname`) to wrap everything the shape prints: `x` in `\ctikzflipx`; `y` in `\ctikzflipy` raised by the flipped box's `\depth − \height` (`\hvFlipY`). That raise reflects the text about its box **centre** rather than its **baseline**: CircuiTikZ centres each flip-flop/chip label box on its pin with a fixed strut (height 1em, depth 0.4em), and a baseline reflection left every label 0.6em off its original baseline after the shape's own flip (verified by overlaying plain and mirrored flip-flops/chips in pdflatex: the labels now coincide). The two wraps both un-mirror the text and differ only by a half-turn (a flip in x after a flip in y is a 180° rotation), so the one used is whichever leaves the text closest to upright — chosen by rendering every listed kind at 0/90/180/270° × each wrap: `upright` text needs `y` at 0°/180° and `x` at 90°/270° (and 45°-family); `body` text needs `x` near 0° (0/45/315°) and `y` otherwise (at the sideways 90°/270° tie `y` matches the unmirrored orientation).
@@ -1547,6 +1623,16 @@ Wires do not auto-route around components in v1 — the user routes manually.
 - **Appearance** offers line style, line colour, and fill when the current
   symbol or variant supports them. The arc inspector exposes its start and end
   angles, radius, and arrow tip. The arc's draw colour is under **Appearance**.
+  **Label** places an upright LaTeX fragment at the centre of the circle.
+  Its offset from the start point in TikZ coordinates is `(-r cos(a), -r sin(a))`
+  for start angle `a` and radius `r`. The canvas and the separate exported
+  `\node` follow moves, rotation, reflection and radius changes. An empty label
+  emits no node. Double-click the arc to edit the label on the canvas.
+- **Fill opacity** appears with Fill and accepts values from 0 to 1. New fills default to 1. Rectangles,
+  circles and drawing bipoles use TikZ's `fill opacity`. CircuiTikZ symbols
+  mix the chosen colour with white, so blue at 0.3 exports as `fill=blue!30`.
+  Existing tints and custom RGB colours are mixed proportionally. The canvas
+  uses the same fill, leaving the stroke and label independent.
 - **Invert** reflects a path symbol along its axis. Its axial endpoints stay
   fixed and wires attached to auxiliary pins follow them. This is a separate
   undoable setting from the two mirror controls. Node exports use
@@ -1876,6 +1962,22 @@ A non-empty `mid_label` (§4.3) additionally emits `\node[fill=white, inner sep=
 at (x,y) {…};` at the point `wire_point_at_fraction(points, mid_label_pos)` — after
 the wire draw, so the opaque fill paints over the line behind the text.
 
+**Annotation controls.** Path slots `l`, `a`, `v`, `i`, `f` support independent
+placement, text style and color. Direction and side modifiers retain their
+order. Stacked labels and annotations use `l2` and `a2`. A slot can suppress
+symbols or text. Extra annotations reference a named label or arrow location.
+Heaviside removes its internal note and winding keys from the bracket and
+emits the corresponding nodes after the path. Rectangle interior text uses
+a wrapped LaTeX paragraph. With ziamath, the canvas lays out individual
+fragments for stacked labels and rectangle lines, including blank lines.
+Voltage, current and flow notes use the native deferred queue when available.
+
+**Measured and reusable symbols.** Per-instance settings are scoped to the
+symbol. A subcircuit exports a `\ctikzsubcircuitdef` and activation with a
+distinct instance name. Its terminals use `(instance-terminal)` references.
+Imported shapes use their declared keyword and anchor names. The renderer
+and the export use the same settings and definitions.
+
 ### 7.3 Coordinate Output
 
 - Coordinates are output as decimal numbers rounded to 2 decimal places.
@@ -1962,7 +2064,7 @@ call sites that should honor the preference (source panel, preview compilation,
 and the PDF/EPS/TeX exports) pass the current preference value through. The Qt
 canvas mirrors the same markers — see §10.5.
 
-**Line-hops** (optional) — when `generate()` is called with `mark_line_hops=True`, each crossing returned by `wire_crossings()` (§6.4) is emitted as a CircuiTikZ **`jump crossing` node** (the package's native crossing, used as the maintainers intend): `\node[jump crossing] (xingK) at (x,y) {};`, rotated `90°` when the hopper is **vertical** so the arc lands on the vertical arm. The nodes are emitted **up front**, before any `\draw` (TikZ has no forward node references). **Both** wires at the crossing then break to the node's anchors — the hopper to `.west`/`.east` (the arm carrying the arc), the crossed wire to `.north`/`.south` (the gapped arm) — so a wire's path reads `… -- (xingK.west) (xingK.east) -- …` (the space starts a fresh sub-path), leaving the crossing itself for the node to draw. The anchor for each arm is chosen by its position relative to the crossing (`_crossing_anchor`), validated against the shape; multiple crossings on one wire chain (`(xing0.east) -- (xing1.west)`). Node positions pass through the same `_y` Y-flip as the rest of the figure. The default `bipoles/crossing/size` is used (no `\ctikzset` override); its measured anchor offset (0.14 GU) is `HOP_HALF_GU`, which the canvas matches. The flag is driven by the **Draw line-hops** display preference (§10.8), defaults to `False` at the `generate()` layer (the app passes the preference, which defaults on), so output is unchanged unless requested. *Limitation:* CircuiTikZ crossing nodes are fixed-size, so two crossings closer than ~0.28 GU (rare — adjacent grid cells) can visually overlap; there is no auto-shrink (unlike the former hand-drawn bump).
+**Line-hops** (optional) — when `generate()` is called with `mark_line_hops=True`, each perpendicular crossing returned by `wire_crossings()` (§6.4) is emitted as a CircuiTikZ **`jump crossing` node** (the package's native crossing, used as the maintainers intend): `\node[jump crossing] (xingK) at (x,y) {};`, rotated `90°` when the hopper is **vertical** so the arc lands on the vertical arm. Diagonal pairs rotate the node by ±45° according to the slope and Y flip. At a mixed 45° crossing, the exporter draws the arc and gap directly along the two wire paths so each arm follows its own slope. The nodes are emitted **up front**, before any `\draw` (TikZ has no forward node references). **Both** wires at the crossing then break to the node's anchors — the hopper to `.west`/`.east` (the arm carrying the arc), the crossed wire to `.north`/`.south` (the gapped arm) — so a wire's path reads `… -- (xingK.west) (xingK.east) -- …` (the space starts a fresh sub-path), leaving the crossing itself for the node to draw. The anchor for each arm is chosen by its position relative to the crossing (`_crossing_anchor`), validated against the shape; multiple crossings on one wire chain (`(xing0.east) -- (xing1.west)`). Node positions pass through the same `_y` Y-flip as the rest of the figure. The default `bipoles/crossing/size` is used (no `\ctikzset` override); its measured anchor offset (0.14 GU) is `HOP_HALF_GU`, which the canvas matches. The flag is driven by the **Draw line-hops** display preference (§10.8), defaults to `False` at the `generate()` layer (the app passes the preference, which defaults on), so output is unchanged unless requested. *Limitation:* CircuiTikZ crossing nodes are fixed-size, so two crossings closer than ~0.28 GU (rare — adjacent grid cells) can visually overlap; there is no auto-shrink (unlike the former hand-drawn bump).
 
 **Wire and component z-layering** — wires **and every component** participate in one z-order stack (§7.7): an object with `z_order < 0` is emitted in the **background** block (before the shared path, sorted ascending by z-order), `z_order > 0` in the **foreground** block (after), and `z_order == 0` stays at the default layer (a circuit component in the shared `\draw` path / a drawing annotation after the block) — so default output is unchanged. A re-layered **circuit** component is emitted as its own `\draw …;` statement (`_component_layer_lines`), a `\ctikzset`-group node (gate/transformer) as its own group, and a drawing annotation via its standalone-command path. **Layer-block wires and any wire connecting to a re-layered node use absolute coordinates, not named anchors.** A multi-terminal node (op amp, MOSFET, BJT) defined in a layer block (or the main `\draw`) must not be referenced by name from elsewhere if that reference could precede the definition (a LaTeX compile error). The generator therefore builds `pin_coord_to_ref` from **only `z_order == 0` components**, and the background-layer wire emit passes `pin_coord_to_ref=None`; affected endpoints fall back to bare coordinates, which connect exactly via the node's scale / bridge leads (see the codegen module docstring), so there is no geometric loss.
 
@@ -2427,8 +2529,10 @@ On file load, the application:
    has at least two points, so a degenerate wire in a corrupt file fails the
    load instead of crashing the canvas/codegen later.
 6. On validation failure, shows an error dialog with a description of the first failing check and does not load the file.
-7. After a successful load, the main window scans the document's label/text
-   fields with `contains_dangerous_latex()` (§7.2) and shows a **warning**
+7. The loader validates each saved subcircuit path and imported shape definition
+   before registering it. After a successful load, the main window scans labels,
+   options, and each custom or configured symbol's definition, settings and
+   extra options with `contains_dangerous_latex()` (§7.2) and shows a **warning**
    when any contains potentially dangerous LaTeX commands (`\write18`,
    `\input`, …) — the file still opens (labels are typeset with
    `-no-shell-escape` regardless, §8.1), but the user is told before
@@ -2436,7 +2540,7 @@ On file load, the application:
 
 ### 9.4 Versioning
 
-The JSON `version` field is the **file-format version** (`_FORMAT_VERSION` in `schematic/io.py`), tracked **independently of both the application version and the spec version**. It changes *only* when the on-disk format changes — not on every app release — so it remains a reliable answer to the one question it exists for: "can this build read this file?" (Most app releases ship UI, component, or bug-fix changes that leave the format untouched, and such a release must not restamp saved files with a new format number.) The loader accepts any version in `_KNOWN_VERSIONS` (`{"0.1", …, "0.15"}`); `save` always writes the **current** format version (`0.15`). The bumps are backward-compatible (older files still open with defaults for the missing fields) — `save` then re-stamps them at the current version. A file whose `version` is not recognised is rejected with a descriptive error that tells the user the file was likely saved by a newer release and to update Heaviside.
+The JSON `version` field is the **file-format version** (`_FORMAT_VERSION` in `schematic/io.py`), tracked **independently of both the application version and the spec version**. It changes *only* when the on-disk format changes — not on every app release — so it remains a reliable answer to the one question it exists for: "can this build read this file?" (Most app releases ship UI, component, or bug-fix changes that leave the format untouched, and such a release must not restamp saved files with a new format number.) The loader accepts any version in `_KNOWN_VERSIONS` (`{"0.1", …, "0.18"}`); `save` always writes the **current** format version (`0.18`). The bumps are backward-compatible (older files still open with defaults for the missing fields) — `save` then re-stamps them at the current version. A file whose `version` is not recognised is rejected with a descriptive error that tells the user the file was likely saved by a newer release and to update Heaviside.
 
 Format versions:
 
@@ -2462,7 +2566,20 @@ Format versions:
   and `params` maps.
   The document resistor style remains valid in earlier versions and in 0.14.
 - **0.15** — stores independent label color and gap, plus rectangle interior
-  text, color, anchor, alignment, and fill opacity. Bundled examples use 0.15.
+  text, color, anchor, alignment, and fill opacity.
+- **0.16** — extends `fill_opacity` to styled components. Fills in this format default
+  to 0.5. Earlier files with a fill and no saved opacity retain 1.0. Arc labels
+  use the existing `node_text` and `label_color` fields. Earlier files retain their original fills.
+- **0.17** — wires can store `line_color`. A configured symbol stores `native`,
+  a measured component specification scoped to its instance.
+- **0.18** — `config.crossing_modes` holds per-intersection overrides. Custom
+  specifications may include `mode`, `definition` and `text_anchor`.
+- **0.19** — crossing keys use the sorted wire IDs and the intersection index
+  along the first wire. The loader converts position keys in 0.18 files. Moving
+  either wire preserves its crossing style while the pair still intersects.
+  An edit that removes the crossing clears its override. Undo restores both.
+  Filled components store opacity explicitly. Missing opacity means 0.5 for
+  formats 0.16–0.18 and 1.0 otherwise. Bundled examples use 0.19.
 
 ### 9.5 Bundled Examples
 
@@ -2498,7 +2615,7 @@ enforces this — it loads every bundled example and asserts each declares
 ┌─────────────────────────────────────────────────────────────┐
 │  Menu Bar: File | Edit | View | Tools | Help                │
 ├─────────────────────────────────────────────────────────────┤
-│  Toolbar: New | Open | Save | | Undo | Redo | | Compile  …  ? │
+│  Toolbar: New | Open | Open Recent | Save | Undo | Redo | …  │
 ├────┬─────────┬───────────────────────────┬──────────────────┤
 │Tool│ Palette │                           │  Properties      │
 │ ↖  │         │        Canvas             │  Panel           │
@@ -2512,6 +2629,19 @@ enforces this — it loads every bundled example and asserts each declares
 │  Status bar: cursor coords | zoom level | compile status    │
 └─────────────────────────────────────────────────────────────┘
 ```
+
+**Open Recent** on the toolbar and in the **File** menu lists up to ten
+distinct schematic paths, newest first. Successful opens and saves move the
+file to the top. The list persists across sessions in QSettings under
+`files/recent`. Opening an example as a template leaves the list untouched.
+Selecting a file uses the standard unsaved-changes prompt and load-error dialog.
+
+The **View** menu toggles the component palette, Properties and Document tabs,
+CircuiTikZ source, and LaTeX preview individually. The palette and both bottom
+panels also have a hide button. Hiding both bottom panels frees the entire strip.
+**F11** hides all four panels and the wiring quick-bar, then restores the previous
+visibility settings on the next press. **Ctrl+F** reveals the palette for search.
+**Ctrl+Alt+C** works even when the source panel is hidden.
 
 The **palette spans the full window height** on the left; the canvas + properties
 and, beneath them, the source/preview strip occupy the region to its right (so the
@@ -2625,8 +2755,7 @@ the handler is individually guarded so it can never raise itself.
 
 ### 10.2 Component Palette
 
-Left panel, fixed width `_PALETTE_WIDTH` (≈340px — wide enough for the 3-column
-card grid). A search box at the top
+The left panel opens at 340px. Drag the splitter to resize or collapse it. The tile grid reflows with the available width. A search box at the top
 (focus with `Ctrl+F`), then a **scrolling region** holding the Categories /
 active-category / search-results sections, and a **pinned bottom region**
 holding "in use in document". The two regions **scroll independently** (each has
@@ -2722,7 +2851,7 @@ A non-empty **search** replaces the categories/active/in-use sections with a fla
 
 ### 10.3 Properties Panel
 
-- Right panel, fixed width ~250px, hosting **two tabs** (a **native** `QTabWidget`, no custom stylesheet): **Properties** (the per-object inspector described here) and **Document** (per-document settings, §10.9). With nothing selected the inspector surfaces the **Document** tab; selecting any object switches to **Properties** (`_on_selection_changed` sets the current tab). The tab bar, form controls, and scrollbar are **native** and follow the light/dark colour scheme (§10) — they are deliberately not restyled.
+- Right panel, resizable from a minimum width of 250px, hosting **two tabs** (a **native** `QTabWidget`, no custom stylesheet): **Properties** (the per-object inspector described here) and **Document** (per-document settings, §10.9). With nothing selected the inspector surfaces the **Document** tab; selecting any object switches to **Properties** (`_on_selection_changed` sets the current tab). The tab bar, form controls, and scrollbar are **native** and follow the light/dark colour scheme (§10) — they are deliberately not restyled.
 - **Properties tab:** header showing the `ComponentDef.display_name` and `kind`, followed by a vertical scroll area of **capability sections**. The scroll viewport/content are made **transparent** via object-name-scoped stylesheet rules (`#inspViewport`/`#inspContent`, so the transparency doesn't cascade onto the native form controls) so the body shows the tab pane like the Document tab, rather than the `QScrollArea`'s opaque `Base` fill (which on the native style read as a distinct white/inset box). A scoped stylesheet de-natives a scroll widget's scrollbars, so the inspector's scrollbar is themed with the shared `theme.scrollbar_qss()` (a clean rounded handle, like the source panel) and re-applied on a light/dark swap (`_apply_scroll_style`).
 - Empty when nothing is selected.
 - Selecting a single **wire** shows the wire inspector instead of the component sections (header "Wire").
@@ -2736,7 +2865,7 @@ A non-empty **search** replaces the categories/active/in-use sections with a fla
 
 | Section | Applies to | Controls |
 |---------|-----------|----------|
-| `OptionsSection` | plain circuit (not `DrawingComponent`) | options field + slot hint; for a node-style kind the title/hint read **Node options** (it is the `node[…]` bracket only — the `{…}` text is in `NodeTextSection`) |
+| `OptionsSection` | plain circuit (not `DrawingComponent`) | options field + slot hint, or separate path slots and remaining options; for a node-style kind the title/hint read **Node options** (it is the `node[…]` bracket only — the `{…}` text is in `NodeTextSection`) |
 | `NodeTextSection` | node-style kinds (`is_node_style` — single- and multi-terminal nodes) | **Node text** field (`node_text`, the `{…}` slot); `EditNodeTextCommand`. Also editable in place by double-clicking the node-text label on the canvas (§6.5) |
 | `NodePlacementSection` | single-terminal node kinds (`is_single_terminal_node`) | **Placement** dropdown (Center/Left/Right/Above/Below → `node_side`); `EditNodeSideCommand`. Emits the TikZ placement key in the `node[…]` bracket so the symbol (e.g. an inversion bubble) sits tangent on the chosen side |
 | `NodeSizeSection` | manual gates with CircuiTikZ body keys (`library.gate_size_keys`) | **Size**: numeric **Height**/**Width** fields (the `\ctikzset` key values = default × resize factor). Writes the `(wf, hf)` factors back via `ResizeNodeCommand` (`scene.set_node_resize_factors`) — the same factors a corner drag sets |
@@ -2751,6 +2880,15 @@ A non-empty **search** replaces the categories/active/in-use sections with a fla
 | `NodeSizeSection` | scalable kinds (`library.is_scalable` — logic gates **and** the digital blocks: flip-flops, mux/demux, ALU, adder) | **Size** Height/Width factors (for gates with CircuiTikZ body keys) or the uniform size factor; resizes the symbol about its origin, pins follow; `ResizeNodeCommand` / `SetComponentScaleCommand` (§5.4, §6.4) |
 | `TransformSection` | all but `rect`/`circle` (their rotation is a codegen no-op) | rotation buttons; **Mirror (horizontal)** and **Mirror (vertical)** checkboxes (circuit + bipole only), showing the user's rotation/mirror with a vertical mirror's 180° folded out (§6.5) |
 | `LayerSection` | `DrawingComponent` (text_node, rect, circle, bipole) | move front/back buttons + z-order spinbox |
+
+Path labels and annotations follow diagonal leads by default on the canvas.
+The explicit alignment option controls the orientation. Vertical `\shortstack`
+labels use a baseline adjustment when generating LaTeX for the mid anchors.
+Inline amplifier text uses the measured text width for its horizontal offset.
+The generic `twoport` has a dedicated `t=` text field. Numeric annotations on
+voltage and current sources expand to volts and amperes with optional SI prefixes.
+Typing `$` or `{` in a label editor inserts a pair with the cursor between
+the delimiters. The matching closing key advances past the closing delimiter.
 
 `WireStyleSection` is a section for **wires** (not Components, so it is outside the component `applies_to` loop). When a single wire is selected, `PropertiesPanel.show_wire(wire_id)` unbinds the component sections and binds it via `bind_wire`. **Multi-wire bulk edit:** when **several wires** are selected (no components), `show_wires(wire_ids)` binds them via `bind_wires` (header `N wires selected`), loading the controls from the first wire; **editing any field applies it to every selected wire as one undo step** — each write goes through `WireStyleSection._apply_wires`, which wraps the per-wire scene setters in `scene.batch()` (one `MacroCommand`, §6). The panel header already reads **Wire**, so the section has no title of its own; its controls are grouped under bold sub-headers for clarity:
 
@@ -2800,6 +2938,10 @@ light/dark theme via `apply_theme`.
   (`QFontDatabase.systemFont(FixedFont)` — requesting a literal "Monospace"
   family made Qt scan every installed font on platforms without one).
 - Updates live (debounced 300ms) as the schematic changes.
+- **Copy to clipboard** in the header copies the full source as plain text.
+  `Ctrl+Alt+C` copies the selection when present and the full source otherwise.
+  Full copies apply any pending refresh first. Both use the source panel's
+  Y-down coordinates.
 - **Reflects what is compiled and exported.** The panel calls `generate()` with
   the same display flags as the preview/export paths — `mark_unconnected_pins`
   *and* `mark_line_hops` (§7.6) — so a line-hop bump or an unconnected-pin circle
@@ -2817,7 +2959,14 @@ light/dark theme via `apply_theme`.
 - Header: a "LaTeX Preview" title with a single **Copy PNG** flat **icon-only**
   `QToolButton` (`fa5s.image`, `theme.icon_button_qss`) inline on the right (§8.6).
 - The image area uses the figure's page colour (`style.COLOR_BACKGROUND`) so the
-  rendered schematic blends in; shows error text on compilation failure.
+  rendered schematic blends in. Compilation failures replace the image with
+  a read-only log that scrolls vertically and horizontally. The view starts
+  at the first TeX diagnostic beginning with `!` when one is available.
+  Select text and use the standard Copy shortcut for an excerpt. **Copy log**
+  copies the entire message, including lines outside the visible area.
+- Manual export and custom component rendering use the same log viewer for
+  compiler diagnostics. Export opens a resizable dialog. The custom component
+  editor displays the log below its previews and hides it on the next edit.
 - The panel is always visible; content appears after first compile.
 
 ### 10.6 Keyboard Shortcuts
@@ -2832,6 +2981,8 @@ light/dark theme via `apply_theme`.
 | Undo | `Ctrl+Z` |
 | Redo | `Ctrl+Shift+Z` |
 | Copy | `Ctrl+C` |
+| Hide all menus and previews or restore the previous layout | `F11` |
+| Copy selected CircuiTikZ text or the full source | `Ctrl+Alt+C` |
 | Paste | `Ctrl+V` |
 | Delete | `Delete` / `Backspace` |
 | Select All | `Ctrl+A` |
@@ -2882,7 +3033,7 @@ The dialog reads current values on open and writes them back only on **OK**;
 **Cancel** discards changes. Accepting the dialog refreshes the source panel and
 recompiles the preview so a display change (e.g. marking unconnected pins) is
 reflected immediately. Settings are organised into tabs — **Export**
-(default save directory, auto-export-on-save formats, and PNG resolution), **Appearance** (Display and
+(default open and save directories, auto-export-on-save formats, and PNG resolution), **Appearance** (Display and
 Rendering options), **Shortcuts** (the component placement keymap, §10.2),
 **Tools** (external-tool paths), and **Updates** (the
 startup update check, §11.2) — so the dialog stays compact as options grow.
@@ -2904,6 +3055,7 @@ Current settings:
 
 | Setting | Key | Default | Effect |
 |---------|-----|---------|--------|
+| Default opened directory | `export/default_open_directory` | empty | Starts Open Schematic in the chosen folder. An empty or missing folder uses the normal Qt dialog location. |
 | Default save directory | `export/default_save_directory` | empty | Opens new saves, Save As, and manual exports in the chosen folder. Clearing the preference restores the usual file dialogs. Saving an already named schematic writes to its existing path. Automatic exports always go beside the schematic, never here: an `\includegraphics` of the sibling file must keep updating, and two same-named schematics in different folders must not overwrite each other's exports. |
 | Auto-export TeX on save | `export/auto_tex_on_save` | **on** | After a successful save of `<name>.hv`, also write the includable `<name>.tex` snippet (§8.5) beside the schematic. On by default: the `.tex` fragment is the primary output for the LaTeX/Overleaf/LyX audience (`\input` it into a paper), and unlike SVG/EPS it is pure Python — it needs no `pdflatex` or converter, so it always succeeds. With PDF + PNG it forms the default sibling set; EPS/SVG stay opt-in. |
 | Auto-export PDF on save | `export/auto_pdf_on_save` | **on** | After a successful save of `<name>.hv`, also write `<name>.pdf` beside the schematic. On by default: PDF is the figure format LyX/Overleaf/pdflatex include natively, and it needs nothing beyond the pdflatex compile the preview already requires. |
@@ -2911,14 +3063,14 @@ Current settings:
 | Auto-export SVG on save | `export/auto_svg_on_save` | **off** | After a successful save, also write `<name>.svg` beside the schematic. Off by default: SVG serves non-LaTeX destinations and is the only format needing a PDF→vector converter (pdftocairo or Inkscape, §8.6) — defaulting it on made converter-less saves fail the export with a status-bar notice on every save. A missing tool still fails this export non-fatally (status bar), never the save. |
 | Auto-export PNG on save | `export/auto_png_on_save` | **on** | After a successful save, also write `<name>.png` (rendered at the PNG-resolution preference) beside the schematic. |
 | PNG resolution | `export/png_dpi` | **300** | Dots-per-inch for **Copy as Image** and **PNG export / auto-export** (300 dpi is publication grade). A spin box (72–1200) in the Auto-export group. The accessor **clamps the stored value to 72–1200 on read**, so a corrupt or hand-edited settings file cannot drive a pathological render size. |
+| Automatically label and number resistors, capacitors, inductors, transistors and diodes | `appearance/auto_number_passives` | on | Assign references on placement and paste (§6.2). |
 | Force built-in (ziamath) renderer | `render/force_ziamath` | off | Typeset on-canvas equation labels with the bundled pure-Python ziamath engine even when system LaTeX is present (§8.4). A debug aid; ziamath is used automatically anyway when LaTeX is absent. Toggling re-typesets existing labels (`retypeset_labels`). |
 | Tool paths | `tools/pdflatex`, `tools/latex`, `tools/dvisvgm`, `tools/pdftocairo`, `tools/inkscape` | empty (auto-detect) | Explicit path to each external tool (§8.7). Blank = discover on `PATH`. A **Tools** group in the dialog provides a field + **Browse…** per tool with live status (found-on-PATH / will-use-this-path / not-found). Applied via `tools.set_tool_paths()` on accept, then the dependency check, label re-typeset, and recompile re-run. |
 | Component placement shortcuts | `keybindings/component_shortcuts` | `DEFAULT_COMPONENT_SHORTCUTS` (`r`/`c`/`l`/`d`/`g`/`t`/`v`/`i`) | The key → component-kind placement map (§10.2), edited in the **Shortcuts** tab and stored as JSON. Sanitised on read/write (reserved `s`/`w`/`p`, non-letter keys, and unknown kinds dropped). Applied to the canvas via `SchematicView.set_placement_shortcuts` at startup and on accept. |
 
 When any is enabled, `_do_save()` calls `_auto_export()`. The `.tex` snippet is
 generated directly (`generate()` → `build_snippet()`, pure Python — **no LaTeX
-install required**). Without `pdflatex`, the PDF/SVG/PNG siblings are drawn from the
-canvas on the UI thread (§8.6). Otherwise the image formats share a **single** compile (reusing the
+install required**); the image formats share a **single** compile (reusing the
 §8.6 pipeline), with the one PDF converted via `pdf_to_eps()` / `pdf_to_svg()` /
 `pdf_to_qimage()` (PNG) as requested. This keeps an `\input{<name>.tex}` or `\includegraphics{<name>.pdf}`
 (or `.eps`/`.svg`) in a LaTeX document in sync with the schematic without a manual
@@ -3002,7 +3154,6 @@ heaviside/
 │   ├── resources.py               # resource_path(): frozen-safe bundled-file resolution
 │   ├── update.py                  # Opt-out update notifier (GitHub Releases check, §11.2)
 │   ├── canvas/
-│   │   ├── export.py              # CanvasFigure: PNG/SVG/PDF drawn without LaTeX (§8.6)
 │   │   ├── scene.py               # SchematicScene(QGraphicsScene) + interaction state machine
 │   │   ├── geometry.py            # Pure geometry helpers (snap/coord conversion, span
 │   │   │                          #   rotation mapping, segment proximity) — no Qt scene state
@@ -3069,7 +3220,6 @@ heaviside/
     ├── test_tools.py              # external-tool path resolution (override vs PATH)
     ├── test_mainwindow.py         # MainWindow auto-export + label re-typeset (offscreen Qt)
     ├── test_welcome.py            # welcome screen + Help dialog reference tables (offscreen Qt)
-    ├── test_canvas_export.py      # LaTeX-free PNG/PDF/SVG figures drawn from the canvas
     ├── test_preview_render.py     # QtPdf preview rendering (offscreen Qt + pdflatex)
     ├── test_mathrender.py         # on-canvas math vector rendering + slot parsing (offscreen Qt; LaTeX render gated, ziamath/engine tests ungated)
     ├── test_svgsym.py             # symbol geometry incl. glyph (+/-) reconstruction
@@ -3374,6 +3524,41 @@ The PDF preview is rendered by the `QtPdf` module bundled with PySide6, so no Po
 
 ## 13. Test Specification and Acceptance Criteria
 
+The recent-file tests in `test_preferences.py` and `test_mainwindow.py` cover
+the ten-file limit, ordering, duplicate paths, persistence, empty history,
+failed opens and cancellation when the current drawing has unsaved changes.
+
+Automatic reference tests in `test_scene.py` cover separate sequences, paste,
+undo, redo and inline editing. `test_properties.py` checks field isolation,
+SI prefixes, modifier preservation, multi-selection and paired math delimiters.
+`test_preferences.py` covers the Appearance toggle and `test_codegen.py` covers
+coloured quantities.
+
+The crossing tests cover La Plata intersections, reversed wire directions, Y
+flips and mixed-angle gaps. Inspector and canvas tests cover source units,
+two-port text, diagonal labels and amplifier anchors. The main-window test
+resizes both panels, restores the collapsed palette and checks the placement
+buttons after a long edit. Vertical shortstack tests verify that the generated
+source adjusts the baseline while keeping the stored label intact.
+
+Custom component tests in `test_custom.py` check that wired off-grid pins
+survive reopening with an empty registry or a conflicting active definition.
+They also check rotated and mirrored pins and reject stray off-grid vertices.
+
+The custom muxdemux tests in `test_custom.py` cover eight visible 555 pins,
+hidden leads, scoped pin counts, ranges, zero-width leads, and named wire
+references after an `.hv` round trip.
+
+Rectangle placement tests in `test_scene.py` cover all four drag directions,
+preview, cancellation, default size and undo. `test_mainwindow.py` checks
+individual panel visibility, F11 restoration, hidden source copying and search.
+
+`test_customization.py` covers document defaults and overrides, stacked
+labels, flow, moving coil taps, crossing modes, colored and dashed wires,
+multiwire counts, measured chips and switches, reusable blocks and declared
+shape validation. Native cases compile with the installed CircuiTikZ and
+skip when the required tools are unavailable.
+
 ### 13.1 Philosophy
 
 Tests are organized into three tiers: **unit tests** covering pure logic with no UI or filesystem dependencies, **integration tests** covering interactions between layers, and **acceptance criteria** defining the conditions under which v1 is considered complete. The UI layer (canvas painting, mouse interaction) is not unit-tested; it is covered by the acceptance criteria via manual verification.
@@ -3564,17 +3749,9 @@ The pure (Qt-free) command layer is unit-tested directly (undo/redo behaviour al
 
 `PreviewWorker` thread lifecycle: `shutdown()` stops the background `QThread`; it is idempotent (safe to call from both `closeEvent` and `aboutToQuit`); and emitting `QApplication.aboutToQuit` stops the thread even when the window's `closeEvent` never fired.
 
-#### Canvas Figure Export (`test_canvas_export.py`)
-
-Runs without LaTeX. Checks that no editing aid is painted for any registry kind, in
-dark mode too, that the live canvas state does not leak into the figure, and the crop
-and physical size of PNG, PDF and SVG output. `test_mainwindow.py` covers the
-fallback in the export commands, Copy as Image, and auto-export, including the
-warning about labels that need LaTeX.
-
 #### Preview Render (`test_preview_render.py`)
 
-`pdf_to_qimage` (QtPdf): a compiled schematic PDF renders to a non-null `QImage`; a higher DPI yields a proportionally larger raster (same source page); garbage input raises cleanly (`CompileError`/`RuntimeError`) rather than crashing. `test_inline_node_text_is_not_cropped` compiles `npn`, `transformer`, `adder` and `vcc` with long inline text and checks that all of it is on the page and that the bounding-box definition (§7.4) does not move it; `test_codegen.test_text_bounds_definition_only_with_inline_node_text` checks when that definition is emitted. Requires `pdflatex`; no Poppler involved.
+`pdf_to_qimage` (QtPdf): a compiled schematic PDF renders to a non-null `QImage`; a higher DPI yields a proportionally larger raster (same source page); garbage input raises cleanly (`CompileError`/`RuntimeError`) rather than crashing. Requires `pdflatex`; no Poppler involved.
 
 #### Math Render (`test_mathrender.py`)
 
@@ -3633,6 +3810,11 @@ list to `[american,siunitx]` (light, dark, and snippet paths); a non-empty
 a snippet); and a blank preamble is a no-op.
 
 #### Preferences (`test_preferences.py`)
+
+Directory tests cover browsing, persistence, clearing, and rejecting an invalid
+folder before saving either preference. Main window tests check the Open dialog's
+starting folder and its fallback. Source panel tests exercise the shortcut, the
+full-copy button, and copying during a pending refresh.
 
 The `Preferences` wrapper and `PreferencesDialog` (§10.8), exercised against an
 isolated `QSettings` backed by a temp INI file (never touching the real user
@@ -3716,6 +3898,10 @@ flat results grid (restored on clear); and clicking a tile calls
 
 #### Main window (`test_mainwindow.py`)
 
+Error-log tests cover scrolling in both directions, copying the full preview
+and export diagnostics, and switching back to the image. Custom component
+tests check that renderer output reaches the clipboard and clears on editing.
+
 `MainWindow` behaviours against an isolated `QSettings` and offscreen Qt. Covers:
 auto-export (TeX snippet without invoking the compiler; nothing written when all
 formats are off; runs off the UI thread, single-flight, one format's failure
@@ -3747,14 +3933,20 @@ and in a menu and that triggering it opens `_ISSUES_URL` via
 
 **Issue #49 editing improvements.** *Vertical mirror:* `test_scene.test_mirror_vertical_reflects_pins_top_to_bottom` (every pin reflects across the horizontal line through the position from each starting rotation × mirror; one undo step restores all three fields), `…keeps_user_rotation_and_horizontal_mirror` (rotation / horizontal mirror set while vertically mirrored act on user values; turning it off returns to them), `test_properties.test_transform_section_vertical_mirror_checkbox` (multi-select is one undo step; the other controls show user values; hidden where mirror doesn't apply), and `test_io.test_mirror_v_roundtrips_and_is_omitted_when_off`. *Readable mirrored text:* `test_codegen.test_mirrored_text_gets_the_measured_unflip` (the measured `x`/`y` choice per category and rotation, and the definition emitted with it), `…unflip_only_when_mirrored_and_only_for_listed_text` (no option or definition for unmirrored parts, a text-less `flipflop`, symmetric signs, the en amp, European gates), `…text_unflip_table_names_real_kinds`, `…vertical_mirror_uses_the_flipy_unflip`, and the slow `…mirrored_text_unflip_compiles` (every listed kind, both wraps, node and path options, through pdflatex; skipped without it); `test_items_stroke.test_upright_glyph_cancels_item_rotation_and_mirror`, `…body_text_unmirrors_and_stays_most_upright`, `…glyphs_group_into_printed_labels` (label count per listed kind), `…text_kinds_have_tagged_glyphs`, and `…every_text_kind_paints_mirrored` (paints each listed kind mirrored by direct call, since PySide only prints an exception raised inside a paint it calls itself). *Mirrored-node export:* `test_codegen.test_node_transform_puts_anchors_on_canvas_pins` (the emitted `xscale`/`rotate` options, composed last-listed-first as PGF does, carry every pin's local anchor onto its canvas pin; op amp / npn / nmos / flip-flop D / latch / muxdemux × 8 rotations × mirror — fails 36 cases with the old `rotate, xscale` order) and `…test_mirrored_bipole_box_is_centred_between_its_pins` (§7 Mirror). *Opt-in box wiring:* `test_scene.test_new_box_has_no_wire_connections_until_enabled` (a new rect/circle has no connection points, auto-start or attachment; enabling it is undoable and restores them), `test_properties.test_wire_connections_section_toggles_box_wiring`, and `test_io.test_line_color_and_wire_connections_roundtrip` / `…test_legacy_box_without_key_loads_connectable` (pre-0.12 boxes load connectable); the existing block-diagram tests opt in explicitly. *Colours:* `test_codegen.test_line_color_emits_draw_key_before_fill` (rect/circle/bipole `draw=<c>` with a custom `{rgb,255:…}` fill), `…test_tikz_rgb_color_round_trips_and_clamps`, `test_items_stroke.test_resolve_tikz_color_custom_rgb_and_xcolor_names`, and `test_properties.test_fill_border_line_color_and_custom_pick` (preset line colour; Custom… with a stubbed `_pick_color` stores the rgb form; cancel keeps the old value). *Drag-to-place:* `test_scene.test_drag_to_place_sets_length_from_endpoints` (pins land on the press/release points, one undo step, Place mode stays), `…takes_rotation_from_drag_direction` (±x, ±y, 45°), `…click_and_short_drag_keep_default`, `…not_for_nodes`, and `…escape_mid_drag_keeps_default_visible`.
 
-**Label placement against the compiled figure (issues #65, #66).** `test_preview_render.py` compiles real figures and measures the label's ink: `test_stacked_label_is_centred_beside_a_vertical_component` (label slots × rotations, with and without siunitx) and `test_inline_node_text_matches_the_compiled_figure` (canvas and PDF agree within 1 pt for shapes with each kind of shift). Without LaTeX, `test_codegen.test_stacked_side_labels_are_vertically_centred` pins the emitted source, `test_scene.test_op_amp_text_and_its_editor_shift_left_by_the_text_width` the canvas label, editor and custom components, and `test_generated_library.test_nodes_have_an_inline_text_position` the measured data.
-
 **Symbol line style, line colour and fill (§7.8).** `test_shapes.py` verifies the capability tables against the registry and checks canvas fill pixels. `test_codegen.test_symbol_style_stays_in_component_options` checks option placement and unsupported styles. `test_styled_node_keeps_its_named_wire_anchor` covers anchor preservation. The slow `test_annotated_symbol_fill_stays_inside_body` compiles american and european annotation cases with `pdflatex` and compares raster colours. `test_properties.py` covers row visibility and capability-aware bulk edits with undo. `test_io.py` covers the appearance round trip and format 0.13 compatibility.
+
+**Format 0.19.** The IO tests cover default opacity migration, explicit
+opacity on save and invalid subcircuit paths. The crossing tests cover legacy
+keys, movement of both wires, multiple crossings and loss of intersection.
+Main-window tests check warnings for definitions, settings and options on
+both custom components and configured symbols.
 
 **Format 0.14 and component controls.** Regression tests cover loading a
 European-styled 0.13 drawing with a wired wiper, saving in the current format, and preserving
 its document setting and component kind on export. The example test verifies every bundled example
-uses the current format. Targeted tests cover arc persistence and arrow tips,
+uses the current format. The arc tests cover label placement, rotation,
+reflection, undo and persistence. The style and IO tests cover opacity
+controls, colour mixing, old fills and round trips. Targeted tests cover arrow tips,
 inversion with attached wires, configurable chip numbering and upright labels,
 native fill variants, transistor dropdown combinations, and the IEEE 32-input
 rack. The scene tests cover both wheel pan axes.
@@ -3778,6 +3970,8 @@ The following criteria define v1 completion. Each must be verified manually by t
 - [ ] Each component can be placed on the canvas by clicking the palette entry and clicking the canvas.
 - [ ] Placed components snap to the 0.25 GU grid visibly and consistently.
 - [ ] A ghost preview follows the cursor during placement.
+- [ ] Dragging a rectangle between opposite corners previews and commits the snapped size in one undo step.
+- [ ] F11 hides the side panels, wiring quick-bar and bottom strip, then restores the previous layout.
 - [ ] Press-dragging while placing a resistor (or any path symbol) from one point to another places it with its terminals on those points; a plain click places it at the default length.
 - [ ] Pressing `Escape` cancels placement without modifying the schematic.
 
@@ -3812,7 +4006,7 @@ The following criteria define v1 completion. Each must be verified manually by t
 
 #### AC-4: Properties
 - [ ] Double-clicking a component opens the Properties Panel.
-- [ ] The options string field is shown, pre-populated with the component's current options.
+- [ ] The options fields show the component's current options, with separate slots for passive parts.
 - [ ] Typing a LaTeX string (e.g., `$R_1$`) into a label field updates the canvas label display.
 - [ ] The full schematic preview updates shortly after any change (500 ms debounce).
 - [ ] Rotation and mirror controls change the component orientation on the canvas immediately.

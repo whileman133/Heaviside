@@ -65,9 +65,9 @@ _LIGHT = {
     "COLOR_PIN":        "#FFCC0000",   # dark red (pin indicator dots)
     "COLOR_BACKGROUND": "#FFFFFFFF",   # canvas paper; also backs labels / markers
     "COLOR_LABEL_BG":   "#FFFFFFFF",   # opaque backdrop behind typeset labels
-    "COLOR_GRID":       "#FFBFBFBF",   # integer-lattice dots (stronger)
-    "COLOR_GRID_SUB":   "#FFDCDCDC",   # 0.25 GU minor dots (lighter, still visible)
-    "COLOR_GRID_FINE":  "#FFDCDCDC",   # (kept as an alias of the minor dot colour)
+    "COLOR_GRID":       "#FFADADAD",   # integer-lattice dots (stronger)
+    "COLOR_GRID_SUB":   "#FFCDCDCD",   # 0.25 GU minor dots (lighter, still visible)
+    "COLOR_GRID_FINE":  "#FFCDCDCD",   # (kept as an alias of the minor dot colour)
     "COLOR_GUIDE":      "#660055CC",   # faint pin-alignment guide line (selection blue)
 }
 _DARK = {
@@ -78,9 +78,9 @@ _DARK = {
     "COLOR_PIN":        "#FFFF6B6B",   # lighter red
     "COLOR_BACKGROUND": "#FF1E1F22",   # dark canvas paper
     "COLOR_LABEL_BG":   "#FF1E1F22",   # backdrop matches the dark canvas
-    "COLOR_GRID":       "#FF60636B",   # integer-lattice dots (light on dark)
-    "COLOR_GRID_SUB":   "#FF44464D",   # 0.25 GU minor dots (dimmer, still visible)
-    "COLOR_GRID_FINE":  "#FF44464D",
+    "COLOR_GRID":       "#FF747780",   # integer-lattice dots (light on dark)
+    "COLOR_GRID_SUB":   "#FF53565E",   # 0.25 GU minor dots (dimmer, still visible)
+    "COLOR_GRID_FINE":  "#FF53565E",
     "COLOR_GUIDE":      "#665C9DFF",   # faint pin-alignment guide line (selection blue)
 }
 

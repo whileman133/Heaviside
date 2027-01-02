@@ -187,8 +187,8 @@ for _k, _v in _BESPOKE.items():                   # rect/circle/text_node/bipole
 # Custom components (app.components.custom) live on the open document, not in the
 # bundled library, so they are injected into REGISTRY at runtime and scrubbed when
 # another document loads. Built-in lookups (REGISTRY[kind], the palette, validation)
-# then see them transparently. Codegen and the canvas resolve a custom kind's
-# classification, pin→anchor map and geometry via its base kind (no rebuild of the
+# then see them transparently. Codegen classifies a custom kind by its base and
+# uses its captured pin→anchor map and geometry (no rebuild of the
 # import-time codegen frozensets is needed — see app.codegen.circuitikz and
 # app.canvas.svgsym). The Qt geometry store is touched through a lazy import so this
 # module stays Qt-free for headless codegen/io tests.
