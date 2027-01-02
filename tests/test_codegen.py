@@ -260,6 +260,26 @@ def test_comma_free_label_value_left_unwrapped() -> None:
     assert "to[R, l=$R_1$]" in src
 
 
+def test_stacked_side_labels_are_vertically_centred() -> None:
+    r"""A label with a ``\\`` line break beside a vertical path component is wrapped
+    in ``\vcenter`` (issue #65); everything else is emitted unchanged."""
+    stack = r"\shortstack{$C_1$\\10\,nF}"
+    centred = rf"{{$\vcenter{{\hbox{{{stack}}}}}$}}"
+
+    for rotation in (90, 270):
+        for mirror in (False, True):
+            src = generate(_schematic(_comp("capacitor", rotation=rotation, mirror=mirror,
+                                            options=rf"l_={{{stack}}}, a={stack}")))
+            assert f"l_={centred}" in src
+            assert f"a={centred}" in src
+
+    # Horizontal components, voltage/current labels and one-line labels are untouched.
+    assert "vcenter" not in generate(_schematic(_comp("capacitor", options=f"l={{{stack}}}")))
+    for options in (rf"v={{{stack}}}", rf"i={{{stack}}}", "l=$C_1$"):
+        src = generate(_schematic(_comp("capacitor", rotation=90, options=options)))
+        assert options in src and "vcenter" not in src
+
+
 def test_protect_label_values_unit() -> None:
     """protect_label_values wraps values bearing a comma or an inner `=`,
     idempotently, leaving plain values and flags alone."""
@@ -1651,7 +1671,7 @@ def test_circle_square_emits_circle() -> None:
         fill_color="gray!15",
     )
     src = generate(_schematic(comp))
-    assert r"\draw[fill=gray!15, fill opacity=0.5] (1,1) circle (1);" in src
+    assert r"\draw[fill=gray!15] (1,1) circle (1);" in src
 
 
 def test_circle_nonsquare_emits_ellipse() -> None:
@@ -1726,7 +1746,7 @@ def test_rect_with_fill() -> None:
         span_override=(2.0, 2.0), fill_color="yellow!20",
     )
     src = generate(_schematic(comp))
-    assert r"\draw[fill=yellow!20, fill opacity=0.5] (0,0) rectangle (2,2);" in src
+    assert r"\draw[fill=yellow!20] (0,0) rectangle (2,2);" in src
 
 
 def test_rect_z_order_background_before_draw_block() -> None:
@@ -1975,7 +1995,7 @@ def test_rect_line_style_and_fill_combined() -> None:
         span_override=(2.0, 2.0), line_style="dotted", fill_color="cyan!15",
     )
     src = generate(_schematic(comp))
-    assert r"\draw[dotted, fill=cyan!15, fill opacity=0.5] (0,0) rectangle (2,2);" in src
+    assert r"\draw[dotted, fill=cyan!15] (0,0) rectangle (2,2);" in src
 
 
 # ---------------------------------------------------------------------------
@@ -2426,9 +2446,9 @@ def test_line_width_emitted_for_symbol_component() -> None:
 
 @pytest.mark.parametrize(("kind", "expected"), [
     ("R", "to[R, color=red]"),
-    ("empty diode", "to[empty diode, color=red, fill=yellow!50]"),
-    ("twoport", "to[twoport, dashed, color=red, fill=yellow!50]"),
-    ("op amp", "node[op amp, dashed, color=red, fill=yellow!50]"),
+    ("empty diode", "to[empty diode, color=red, fill=yellow]"),
+    ("twoport", "to[twoport, dashed, color=red, fill=yellow]"),
+    ("op amp", "node[op amp, dashed, color=red, fill=yellow]"),
     ("ground", r"\node[ground, dashed, color=red]"),
     ("short", "to[short]"),
 ])
@@ -2670,7 +2690,7 @@ def test_line_color_emits_draw_key_before_fill() -> None:
         mirror=False, span_override=(2.0, 2.0), line_color="red", fill_color=custom,
     )
     src = generate(_schematic(rect))
-    assert (r"\draw[draw=red, fill={rgb,255:red,18;green,52;blue,86}, fill opacity=0.5] "
+    assert (r"\draw[draw=red, fill={rgb,255:red,18;green,52;blue,86}] "
             r"(0,0) rectangle (2,2);") in src
 
     circ = CircleComponent(
@@ -2694,7 +2714,6 @@ def test_tikz_rgb_color_round_trips_and_clamps() -> None:
     assert parse_tikz_rgb_color("rgb,255:red,1;green,2;blue,3") == (1, 2, 3)  # unbraced
     assert parse_tikz_rgb_color("rgb,255:red,999;green,0;blue,0") is None
     assert parse_tikz_rgb_color("red!20") is None
-
 
 
 @pytest.mark.parametrize("kind, rotation, want", [
@@ -2977,7 +2996,7 @@ def test_rect_interior_text_braces_are_balanced() -> None:
 def test_rect_fill_opacity_only_with_a_fill() -> None:
     assert "fill opacity=0.4" in generate(_schematic(_rect(fill_color="yellow", fill_opacity=0.4)))
     assert "fill opacity" not in generate(_schematic(_rect(fill_opacity=0.4)))
-    assert "fill opacity=0.5" in generate(_schematic(_rect(fill_color="yellow")))
+    assert "fill opacity" not in generate(_schematic(_rect(fill_color="yellow")))
     assert "fill opacity" not in generate(_schematic(_rect(fill_color="yellow", fill_opacity=1)))
 
 
@@ -3026,11 +3045,20 @@ def test_mixed_crossing_keeps_horizontal_arm_on_its_axis():
     assert "xing0" not in src
 
 
-def test_vertical_shortstack_is_centered_only_in_output():
-    options = r"l={\shortstack{$C_1$\\10\,nF}}"
-    comp = _comp("capacitor", rotation=90, options=options)
-    src = generate(_schematic(comp))
-    assert r"\raisebox{" in src and r"\shortstack{$C_1$\\10\,nF}" in src
-    assert comp.options == options
-    comp.rotation = 0
-    assert r"\raisebox{" not in generate(_schematic(comp))
+def test_text_bounds_definition_only_with_inline_node_text() -> None:
+    """The bounding-box definition appears once, and only when a symbol prints its
+    own text: not for an empty slot, a separate (rotated) label, or a path part."""
+    from app.codegen.circuitikz import TEXT_BOUNDS_DEF
+
+    def source(*comps: Component) -> str:
+        return generate(_schematic(*comps), y_flip=True)
+
+    def with_text(kind: str, rotation: int = 0) -> Component:
+        comp = _comp(kind, rotation=rotation)
+        comp.node_text = "U1A"
+        return comp
+
+    assert source(with_text("npn"), with_text("adder")).count(TEXT_BOUNDS_DEF) == 1
+    for comp in (_comp("npn"), with_text("npn", 90), with_text("R")):
+        assert "pgfqboxsynced" not in source(comp), comp.kind
+    assert "#" not in TEXT_BOUNDS_DEF   # a parameter breaks source pasted in beamer

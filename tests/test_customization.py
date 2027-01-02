@@ -629,3 +629,45 @@ def test_reconfigured_pin_releases_old_alignment(qapp, tmp_path, kind, pin, sett
     assert scene.schematic.wires[0].points == before
     scene.redo()
     assert scene.schematic.wires[0].points == restored.wires[0].points
+
+
+def test_crossing_modes_follow_moved_wires_and_migrate(tmp_path):
+    import json
+
+    a = Wire(id="a", points=[(0, 1), (5, 1)])
+    b = Wire(id="b", points=[(1, 0), (1, 2), (3, 2), (3, 0)])
+    doc = Schematic(name="crossings", version="0.18", wires=[b, a])
+    path = tmp_path / "crossings.hv"
+    io.save(doc, path)
+    data = json.loads(path.read_text())
+    data["version"] = "0.18"
+    data["config"]["crossing_modes"] = {"a/b/1,1": "plain", "a/b/3,1": "jump"}
+    path.write_text(json.dumps(data))
+    doc = io.load(path)
+    assert [hop.mode for hop in wire_crossings(doc)] == ["plain", "jump"]
+    doc.wires.reverse()
+    doc.wires[0].points = [(0, 1.5), (5, 1.5)]
+    doc.wires[1].points = [(2, 0), (2, 2), (4, 2), (4, 0)]
+    io.save(doc, path)
+    doc = io.load(path)
+    hops = wire_crossings(doc, default_on=False)
+    assert [(hop.point, hop.mode) for hop in hops] == [((2, 1.5), "plain"), ((4, 1.5), "jump")]
+    assert "plain crossing" in generate(doc) and "jump crossing" in generate(doc)
+    doc.wires[0].points = [(0, 3), (5, 3)]
+    assert wire_crossings(doc) == []
+
+
+def test_crossing_override_is_undoable_when_wires_stop_crossing(qapp):
+    scene = SchematicScene()
+    scene.add_wire([(0, 1), (4, 1)])
+    vertical = scene.add_wire([(2, 0), (2, 3)])
+    hop = wire_crossings(scene.schematic)[0]
+    scene.set_crossing_mode(hop.key, "plain")
+    scene.move_wire_vertex(vertical.id, 0, (2, 2))
+    assert not scene.schematic.crossing_modes
+    scene.undo()
+    assert wire_crossings(scene.schematic)[0].mode == "plain"
+    scene.redo()
+    assert not scene.schematic.crossing_modes
+    scene.move_wire_vertex(vertical.id, 0, (2, 0))
+    assert wire_crossings(scene.schematic)[0].mode == "jump"

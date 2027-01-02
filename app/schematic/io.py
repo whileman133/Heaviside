@@ -55,7 +55,7 @@ def _split_off_l_slot(options: str) -> tuple[str, str]:
         elif seg.strip():
             kept.append(seg.strip())
     return l_value, ", ".join(kept)
-from app.schematic.model import LABEL_STYLES, WIRE_HOP_MODES, Schematic, Wire
+from app.schematic.model import LABEL_STYLES, WIRE_HOP_MODES, Schematic, Wire, wire_crossings
 from app.schematic.validate import validate
 
 # File-format version written by the current code.  Distinct from the spec
@@ -122,12 +122,13 @@ from app.schematic.validate import validate
 #: 0.16 extends fill opacity to styled components and defaults new fills to 0.5.
 #: 0.17 saves wire color and measured geometry and pins for configured symbols.
 #: 0.18 adds crossing overrides, measured text anchors and reusable definitions.
-_FORMAT_VERSION: str = "0.18"
+#: 0.19 uses stable crossing keys and records opacity explicitly for filled shapes.
+_FORMAT_VERSION: str = "0.19"
 
 # File-format versions this loader accepts. Extend when new versions are defined.
 _KNOWN_VERSIONS: set[str] = {
     "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "0.10", "0.11",
-    "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18",
+    "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19",
 }
 
 # Refuse to parse implausibly large files (a real schematic is a few hundred KB
@@ -398,7 +399,7 @@ def _component_to_dict(c: Component) -> dict[str, Any]:
         # with block-diagram connections ON so its edge wires stay attached.
         d["wire_connections"] = bool(c.wire_connections)
     if isinstance(c, StyledComponent):
-        if c.fill_opacity != StyledComponent.fill_opacity:
+        if c.fill_color or c.fill_opacity != StyledComponent.fill_opacity:
             d["fill_opacity"] = c.fill_opacity
         if c.fill_color:
             d["fill_color"] = c.fill_color
@@ -584,7 +585,7 @@ def _dict_to_schematic(data: dict) -> Schematic:
         _dict_to_component(c, i, version, custom_components) for i, c in enumerate(raw_components)
     ]
 
-    return Schematic(
+    schematic = Schematic(
         version=version,
         name=name,
         components=components,
@@ -604,6 +605,14 @@ def _dict_to_schematic(data: dict) -> Schematic:
         diode_scale=diode_scale,
         custom_components=custom_components,
     )
+
+    if version == "0.18" and schematic.crossing_modes:
+        modes = schematic.crossing_modes
+        schematic.crossing_modes = {
+            hop.key: modes[hop.legacy_key] for hop in wire_crossings(schematic)
+            if hop.legacy_key in modes
+        }
+    return schematic
 
 
 def _dict_to_custom_spec(data: Any) -> CustomComponentSpec | None:
@@ -635,7 +644,7 @@ def _dict_to_custom_spec(data: Any) -> CustomComponentSpec | None:
         if mode not in ("", "block", "node", "path"):
             return None
         definition = str(data.get("definition", ""))
-        if mode in ("node", "path"):
+        if mode in ("node", "path", "block"):
             from app.components.blocks import validate_definition
             validate_definition(mode, base_kind, definition)
         return CustomComponentSpec(
@@ -857,8 +866,9 @@ def _dict_to_component(
 
     if issubclass(cls, StyledComponent):
         # Preserve existing fills when the old format omitted full opacity.
-        legacy_fill = version not in ("0.16", "0.17", "0.18") and data.get("fill_color")
-        default_opacity = 1.0 if legacy_fill else StyledComponent.fill_opacity
+        # Only these versions omitted a half-opacity default. Newer files
+        # always store opacity with a fill, including the fully opaque case.
+        default_opacity = 0.5 if version in ("0.16", "0.17", "0.18") else 1.0
         kwargs["fill_opacity"] = _bounded_float(data, "fill_opacity", default_opacity, 1.0, ctx)
         kwargs["fill_color"] = str(data.get("fill_color", ""))
         kwargs["line_style"] = str(data.get("line_style", ""))

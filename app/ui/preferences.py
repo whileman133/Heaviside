@@ -189,8 +189,8 @@ class Preferences:
     def auto_export_pdf(self) -> bool:
         # On by default: PDF is the figure format LyX/Overleaf/pdflatex include
         # natively and it needs nothing beyond the pdflatex compile the preview
-        # already requires. A missing pdflatex fails the export non-fatally
-        # (status-bar notice), never the save itself.
+        # already requires (without it, the canvas draws the PDF). A failure shows
+        # a status-bar notice, and never fails the save itself.
         return _to_bool(self._settings.value(_KEY_AUTO_PDF), default=True)
 
     @auto_export_pdf.setter
@@ -221,7 +221,7 @@ class Preferences:
 
     @property
     def auto_export_png(self) -> bool:
-        # On by default: a raster preview for quick sharing/slides. Needs pdflatex
+        # On by default: a raster preview for quick sharing/slides. Uses pdflatex
         # (same non-fatal failure handling as SVG). EPS/SVG stay off by default
         # (converter-dependent).
         return _to_bool(self._settings.value(_KEY_AUTO_PNG), default=True)
@@ -441,7 +441,7 @@ class PreferencesDialog(QDialog):
         self._chk_png.setChecked(prefs.auto_export_png)
         group_layout.addWidget(self._chk_png)
 
-        # PNG resolution (shared by Copy PNG and Export/auto-export PNG).
+        # PNG resolution (shared by Copy as Image and Export/auto-export PNG).
         dpi_row = QHBoxLayout()
         dpi_row.setContentsMargins(0, 0, 0, 0)
         dpi_row.addWidget(QLabel("PNG resolution:"))
@@ -458,9 +458,10 @@ class PreferencesDialog(QDialog):
             "When saving <name>.hv, also write <name>.tex / <name>.pdf / <name>.eps "
             "/ <name>.svg / <name>.png to the same folder so an \\input or "
             "\\includegraphics in your LaTeX document stays up to date.  The TeX "
-            "snippet needs nothing; PDF/EPS/SVG/PNG require pdflatex (EPS/SVG also "
-            "need pdftocairo or Inkscape). PNG resolution applies to both Copy PNG "
-            "and PNG export (300 dpi is publication grade)."
+            "snippet needs nothing. The images are compiled with pdflatex (EPS/SVG "
+            "also need pdftocairo or Inkscape); without it, PDF/SVG/PNG are drawn "
+            "from the canvas and EPS is unavailable. PNG resolution applies to both "
+            "Copy as Image and PNG export (300 dpi is publication grade)."
         )
         hint.setWordWrap(True)
         hint.setStyleSheet(_hint_qss())

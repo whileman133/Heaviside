@@ -50,6 +50,8 @@ import tempfile
 import threading
 import xml.etree.ElementTree as ET
 from collections import OrderedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
@@ -516,6 +518,24 @@ def _load_ziamath():
     return ziamath
 
 
+def _untypeset_by_ziamath(fragment: str) -> bool:
+    r"""Whether the ziamath engine prints part of *fragment* as raw source.
+
+    It doesn't fail on a command it doesn't know: text mode is printed verbatim
+    (``\SI{1}{\ohm}``, ``\shortstack``, a ``\newcommand`` from the preamble), and an
+    unknown math command becomes its own name."""
+    parts = re.split(r"(?<!\\)\$", _text_mode_for_ziamath(fragment))
+    if len(parts) % 2 == 0:                     # unbalanced ``$``
+        return True
+    if any("\\" in text.replace(r"\$", "") for text in parts[::2]):
+        return True
+    try:
+        from latex2mathml.converter import convert
+        return any("\\" in convert(math) for math in parts[1::2])
+    except Exception:  # noqa: BLE001 - not parseable as math
+        return True
+
+
 def _ziamath_svg(fragment: str) -> str | None:
     """Generate the ziamath SVG for *fragment* — **Qt-free**, so it is safe on a
     worker thread — or ``None`` if ziamath is missing or the fragment fails to
@@ -881,6 +901,23 @@ def render_lines_async(lines, alignment, on_done, *, size=10, width=None):
         render_async(word, lambda path, token=word: done(path, token))
 
 
+#: Labels the active :func:`render_inline` block could not typeset, else ``None``.
+_inline_untypeset: list[str] | None = None
+
+
+@contextmanager
+def render_inline() -> Iterator[list[str]]:
+    """Make :func:`render_async` deliver before it returns (UI thread only), for
+    drawing a complete figure. Yields a list that collects the labels the engine
+    could not typeset, or only as raw source."""
+    global _inline_untypeset
+    saved, _inline_untypeset = _inline_untypeset, []
+    try:
+        yield _inline_untypeset
+    finally:
+        _inline_untypeset = saved
+
+
 def render_async(fragment: str, on_done) -> None:  # noqa: ANN001
     """Render *fragment* on a worker thread; call ``on_done(QPainterPath|None)``
     on the calling (UI) thread when ready.
@@ -896,6 +933,14 @@ def render_async(fragment: str, on_done) -> None:  # noqa: ANN001
     engine = _active_engine()
     if engine == "ziamath":
         _load_ziamath()
+    if _inline_untypeset is not None:
+        path = render_path(fragment, engine)
+        blank = not _text_mode_for_ziamath(fragment).strip()
+        if not blank and (path is None or (
+                engine == "ziamath" and _untypeset_by_ziamath(fragment))):
+            _inline_untypeset.append(fragment)
+        on_done(path)
+        return
     token = _dispatcher().register(on_done, fragment, engine)
     _pool().start(_RenderTask(fragment, engine, token))
 
@@ -980,7 +1025,7 @@ def slot_side(key: str) -> str:
 
     ``^`` forces above, ``_`` forces below (independent of the ``<``/``>``
     direction modifier); otherwise labels (``l``) and current (``i``) sit above,
-    voltage (``v``) sits below — a readable default, not a pixel-exact
+    voltage (``v``) and annotations (``a``) sit below — a readable default, not a pixel-exact
     reproduction of CircuiTikZ's voltage/current arrow placement.
     """
     if "^" in key:

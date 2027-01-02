@@ -40,6 +40,18 @@ def test_geometry_keys_are_sorted_for_stable_regen():
     assert list(geom) == sorted(geom)
 
 
+def test_nodes_have_an_inline_text_position():
+    """Each node records where CircuiTikZ typesets its inline text, including the
+    size-dependent shift (issue #66)."""
+    nodes = {k for k, e in _COMPONENTS.items() if e["emission"] == "node"}
+    measured = {k for k, e in _COMPONENTS.items() if "inline_text" in e}
+    # The 1.8.5 probes also locate oscillator and gridnode text.
+    assert nodes == measured
+    assert _COMPONENTS["op amp"]["inline_text"] == [0.0, 0.0, -0.6, -0.5, 0.5]
+    assert _COMPONENTS["american and port"]["inline_text"][2] == -0.5
+    assert _COMPONENTS["npn"]["inline_text"][2] == 0.0
+
+
 def test_gates_expose_body_anchors_for_inversion_bubbles():
     """Logic gates expose both the lead-tip wiring anchors (``in``/``out``) and the
     body anchors (``bin``/``bout``) the manual documents, so a user can drop an

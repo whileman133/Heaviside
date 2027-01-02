@@ -53,6 +53,7 @@ from app.schematic.model import (
     route_pin_aware,
     simplify_points,
     snap_point,
+    wire_crossings,
 )
 
 # The wire-reshape rules shared with the drag previews live in the Qt-free
@@ -2700,6 +2701,17 @@ class UndoStack:
         # the saved state — it becomes unreachable.
         if self._save_point is not None and self._save_point > len(self._undo):
             self._save_point = None
+        # Retire overrides only after the complete edit, never during a drag
+        # preview or a partial batch. Undo restores the original crossings.
+        modes = self._schematic.crossing_modes
+        if modes:
+            active = {hop.key for hop in wire_crossings(self._schematic)}
+            removed = [SetCrossingCommand(key, "", mode) for key, mode in modes.items()
+                       if key not in active]
+            if removed:
+                for change in removed:
+                    change.do(self._schematic)
+                command = MacroCommand([command, *removed], label=command.label)
         self._undo.append(command)
         self._redo.clear()
 

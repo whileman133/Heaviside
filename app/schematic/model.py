@@ -8,7 +8,7 @@ ComponentDef; they are re-exported here for backwards-compatible imports.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from app.components.model import (  # re-export for backwards compat
@@ -231,6 +231,7 @@ class WireHop:
     vertical_dash: str = ""
     vertical_thickness: float = 1.0
     crossed_orientation: str = ""
+    crossing_index: int = 0
 
     @property
     def oblique(self) -> bool:
@@ -241,6 +242,11 @@ class WireHop:
     @property
     def key(self) -> str:
         """Stable across priority changes and independent of the chosen hopper."""
+        first, second = sorted((self.wire_id, self.crossed_wire_id or ""))
+        return f"{first}/{second}/{self.crossing_index}"
+
+    @property
+    def legacy_key(self) -> str:
         first, second = sorted((self.wire_id, self.crossed_wire_id or ""))
         return f"{first}/{second}/{self.point[0]:g},{self.point[1]:g}"
 
@@ -1508,6 +1514,9 @@ def wire_crossings(
                 continue
             vb = {point_key(p) for p in wb.points}
             segs_b = _crossing_segments(wb)
+            # Order multiple intersections along the same wire regardless of
+            # document order and which wire currently has the higher priority.
+            pair = []
             for ia, oa, a0, a1 in segs_a:
                 for ib, ob, b0, b1 in segs_b:
                     if oa == ob:
@@ -1539,13 +1548,20 @@ def wire_crossings(
                     if key in seen:
                         continue
                     seen.add(key)
-                    hop = WireHop(p, hop_id, orient, seg_index, crossed_id)
-                    mode = schematic.crossing_modes.get(hop.key)
-                    if mode is None and not (a_ok or b_ok):
-                        continue
-                    hops.append(WireHop(p, hop_id, orient, seg_index, crossed_id, mode or "jump",
-                                        half_width, settings.get("crossing vertical/color", ""),
-                                        settings.get("crossing vertical/dash", ""),
-                                        numeric(settings, "crossing vertical/relative thickness", 1),
-                                        ob if hop_id == wa.id else oa))
+                    order = ia + t if wa.id < wb.id else ib + u
+                    pair.append((order, WireHop(
+                        p, hop_id, orient, seg_index, crossed_id,
+                        half_width=half_width,
+                        vertical_color=settings.get("crossing vertical/color", ""),
+                        vertical_dash=settings.get("crossing vertical/dash", ""),
+                        vertical_thickness=numeric(settings, "crossing vertical/relative thickness", 1),
+                        crossed_orientation=ob if hop_id == wa.id else oa,
+                    )))
+            for index, (_, hop) in enumerate(sorted(pair, key=lambda item: item[0])):
+                hop = replace(hop, crossing_index=index)
+                mode = schematic.crossing_modes.get(hop.key)
+                if mode is None:
+                    mode = schematic.crossing_modes.get(hop.legacy_key)
+                if mode is not None or a_ok or b_ok:
+                    hops.append(replace(hop, mode=mode or "jump"))
     return hops

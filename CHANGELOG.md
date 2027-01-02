@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Fixed variants remain available in the palette.
 - Added custom oscilloscope waveforms, mux/demux background drawings, supply
   arrow styling, chip number colors and deferred voltage, current and flow notes.
-- **File format 0.18** includes measured symbol configurations, wire colors,
+- **File format 0.19** includes measured symbol configurations, wire colors,
   crossing overrides and reusable definitions. Updated all bundled examples.
 
 - **Open Recent** on the toolbar and in the File menu lists the ten most
@@ -49,35 +49,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Resizable panels.** Drag the edges of the component palette and inspector
   to adjust their widths. Collapse the palette and press Ctrl+F to reopen it.
 
-### Fixed
-
-- Improved grid contrast in both themes and kept placement and style buttons
-  inside the inspector when editing fields.
-- Aligned diagonal canvas labels and annotations with their components, centered
-  amplifier text and corrected vertical shortstack placement in LaTeX.
-
-- Restored missing transistor terminals and distinguished switch and jumper
-  contacts from their path endpoints. Reconfiguring a symbol now preserves
-  connections by pin name. Free wire ends return to the grid when their
-  former pin alignment disappears, so the schematic remains savable.
-- Corrected resistor scaling, capacitor wiper placement and arrowhead size
-  when changing passive dimensions.
-- Load fallback math fonts on the UI thread before submitting render jobs.
-- Schematics with wires attached to off-grid custom pins now reopen using
-  the pin positions saved in the file, even when another document defines
-  a different component with the same name.
-
-## [0.10.0] - 2026-12-05
-
-### Added
-
 - **Arc labels.** Add an upright label at the circle centre in Properties or
   double-click the arc to edit it. The label follows changes to the arc and
   exports as a separate TikZ node.
-- **Fill opacity.** New fills default to 0.5. Drawing shapes use transparency
+- **Fill opacity.** New fills default to full opacity. Drawing shapes use transparency
   and circuit symbols use a white colour mix such as `fill=blue!30` at 0.3.
-  Format 0.16 saves opacity for styled components and preserves existing fills
-  from older files. Bundled examples now use 0.16.
+  The loader preserves the original opacity of older files.
 
 - **Rectangle drag.** Drag between opposite corners to size a rectangle while
   placing it. Click for the default size or press Escape to cancel a drag.
@@ -93,6 +70,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   button in the source panel always copies the full source.
 - **Default opened directory.** Set the starting folder for **Open Schematic**
   under **Preferences → Export**, independently of the save directory.
+
+- **Image export without LaTeX.** When LaTeX is not installed, PNG, SVG, and PDF
+  exports (manual and on save) and Copy as Image are drawn from the canvas, without
+  the grid and pin dots. Heaviside warns about labels that only LaTeX can typeset.
+
+### Changed
+
+- **Copy Figure as PNG** is now **Copy as Image** and has moved from the File menu to
+  the Edit menu. The shortcut is still `Ctrl+Shift+C`.
+
+### Fixed
+
+- **Annotation side.** A plain `a=` label is now drawn on the same side of the
+  component on the canvas as in the LaTeX output (opposite the `l=` label).
+- **Two-line labels beside vertical components.** Labels such as
+  `l={\shortstack{$C_1$\\10\,nF}}` are now vertically centered in the preview and
+  exported files, as on the canvas.
+  ([#65](https://github.com/whileman133/Heaviside/issues/65))
+- **Text inside op amps and other symbols.** The canvas now places text in
+  amplifiers, logic gates, flip-flops, blocks, transformers, and supply rails where
+  the LaTeX output does. ([#66](https://github.com/whileman133/Heaviside/issues/66))
+- **Cropped text at the edge of a figure.** Text inside transistors, transformers,
+  adders, and other symbols is no longer cut off in the preview and exported files
+  when it extends past the symbol.
+
+- Improved grid contrast in both themes and kept placement and style buttons
+  inside the inspector when editing fields.
+- Aligned diagonal canvas labels and annotations with their components.
+
+- Restored missing transistor terminals and distinguished switch and jumper
+  contacts from their path endpoints. Reconfiguring a symbol now preserves
+  connections by pin name. Free wire ends return to the grid when their
+  former pin alignment disappears, so the schematic remains savable.
+- Corrected resistor scaling, capacitor wiper placement and arrowhead size
+  when changing passive dimensions.
+- Load fallback math fonts on the UI thread before submitting render jobs.
+- Schematics with wires attached to off-grid custom pins now reopen using
+  the pin positions saved in the file, even when another document defines
+  a different component with the same name.
+
+- Validate saved subcircuit definitions before loading and check custom component
+  and configured symbol LaTeX for dangerous commands.
+- Keep crossing styles as wires move. Older position-based overrides migrate on load.
+- Preserve half-opacity fills from formats 0.16 through 0.18.
+
+## [0.10.0] - 2026-12-05
+
+### Added
 
 - **Independent label colors.** Choose a preset or custom color for labels
   separately from the component outline and fill.
@@ -112,7 +137,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Edit ▸ Manage Component Libraries…**. When names collide, you choose whether to
   keep the existing component, replace it, or keep both.
   ([#58](https://github.com/whileman133/Heaviside/issues/58))
-
 - **Label placement.** Rectangles and the six circle, diamond, and square
   terminals have independent Anchor and Position controls for their labels.
   Position defaults to Center. Auto anchoring and the label gap keep labels
@@ -181,10 +205,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Palette right-click menus on macOS.** Hovering an item in a custom
   component's right-click menu no longer hides its text.
-- **Custom muxdemux pins.** Rendering now measures the leads selected by the
-  configured side counts and pin filters. The captured anchors survive save
-  and reload and are used for wire references in CircuiTikZ exports. Edit
-  and re-render existing custom muxdemux definitions to refresh their pins.
 - **Diode appearance controls.** The stroke TVS diode and the standard, empty,
   and stroke IGCT variants offer independent **Line color** and **Fill**.
   The full IGCT offers **Line color** only.

@@ -1934,7 +1934,7 @@ class FillBorderSection(InspectorSection):
         self.body.addLayout(self._fill_row)
 
         self._opacity_row, self._opacity = _make_double_spin_row(
-            "Fill opacity", 0, 1, 0.05, 2, 0.5,
+            "Fill opacity", 0, 1, 0.05, 2, 1.0,
             lambda v: self._apply("Fill opacity", lambda s, cid: s.edit_label_setting(cid, "fill_opacity", v)),
         )
         self.body.addLayout(self._opacity_row)

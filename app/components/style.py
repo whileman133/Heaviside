@@ -310,22 +310,6 @@ def shortstack_lines(value: str) -> list[str]:
     return match[1][1:-1].split(r"\\")
 
 
-def center_vertical_stacks(options: str) -> str:
-    """Move the stack's midpoint to TikZ's mid anchor, half an ex above baseline."""
-    if r"\shortstack" not in options:
-        return options
-    result = []
-    for entry in split_top_level(options):
-        key, eq, value = entry.partition("=")
-        if eq and key.strip().rstrip("^_") in ("l", "a") and len(shortstack_lines(value)) > 1:
-            value = value.strip()
-            if _is_single_brace_group(value):
-                value = value[1:-1]
-            entry = rf"{key}={{\raisebox{{\dimexpr.5\depth-.5\height+.5ex\relax}}{{{value}}}}}"
-        result.append(entry.strip())
-    return ", ".join(result)
-
-
 def stacked_lines(value: str) -> tuple[str, str] | None:
     if _is_single_brace_group(value):
         value = value[1:-1]
@@ -346,6 +330,27 @@ def quantity_label(value: str) -> str:
         return value
     number, unit = match.groups()
     return rf"\qty{{{number}}}{{{unit}}}"
+
+
+def center_stacked_labels(options: str) -> str:
+    r"""Vertically centre stacked ``l``/``a`` labels of a **vertical** path component.
+
+    CircuiTikZ places these labels by their ``mid west``/``mid east`` anchor, which
+    follows the text baseline. A ``\shortstack``'s baseline is its bottom line, so
+    the whole stack rides up (issue #65). ``$\vcenter{\hbox{…}}$`` moves the baseline
+    so the stack is centred like a one-line label. Values without a ``\\`` line
+    break are left untouched."""
+    result = []
+    for option in split_top_level(options):
+        key, eq, value = option.partition("=")
+        key, value = key.strip(), value.strip()
+        if eq and key.rstrip("^_") in {"l", "a", "label", "annotation"} and r"\\" in value:
+            if _is_single_brace_group(value):
+                value = value[1:-1]
+            option = rf"{key}={{$\vcenter{{\hbox{{{value}}}}}$}}"
+        if option.strip():
+            result.append(option.strip())
+    return ", ".join(result)
 
 
 def color_path_labels(options: str, color: str) -> str:

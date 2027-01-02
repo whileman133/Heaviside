@@ -624,6 +624,7 @@ class _SlotLabel(QGraphicsItem):
         self._centered = False                # centre on the axis vs. beside it
         self._label_anchor: tuple[float, float] | None = None
         self._slot_color = ""
+        self._text_shift: tuple[float, float, float] | None = None
         self._opaque_bg = True                # opaque backdrop behind a centred label
 
     def set_opaque_background(self, opaque: bool) -> None:
@@ -648,12 +649,17 @@ class _SlotLabel(QGraphicsItem):
         inv: QTransform,
         centered: bool = False,
         label_anchor: tuple[float, float] | None = None,
+        text_shift: tuple[float, float, float] | None = None,
     ) -> None:
         """Set this slot's text and screen-space offset direction/placement.
 
         When ``centered`` is set the label centre is pinned to ``center_rel``
         (offset only by ``step`` for stacking), so it sits *over* the axis
         rather than clearing it by half the label's extent.
+
+        ``text_shift`` places the text's baseline-left point at ``center_rel``,
+        moved right per unit of its width and up per unit of its height and depth
+        (``ComponentDef.inline_text``).
         """
         self._dir = direction
         self._center_rel = center_rel
@@ -662,6 +668,7 @@ class _SlotLabel(QGraphicsItem):
         self._inv = inv
         self._centered = centered
         self._label_anchor = label_anchor
+        self._text_shift = text_shift
         if fragment != (self._fragment or ""):
             self._fragment = fragment or None
             if not fragment:
@@ -701,6 +708,12 @@ class _SlotLabel(QGraphicsItem):
             fx, fy = self._label_anchor
             anchor = QPointF(r.left() * s + fx * w, r.top() * s + fy * h)
             self.setPos(self._inv.map(self._center_rel - anchor))
+            return
+        if self._text_shift is not None:
+            kw, kh, kd = self._text_shift
+            height, depth = max(0.0, -r.top() * s), max(0.0, r.bottom() * s)
+            self.setPos(self._inv.map(
+                self._center_rel + QPointF(kw * w, -(kh * height + kd * depth))))
             return
         u = self._dir
         # Project the offset onto the label's own axes, including diagonal text.
@@ -756,7 +769,7 @@ class _SlotLabel(QGraphicsItem):
         # line, so give them an opaque backdrop with a little padding to keep
         # the line from appearing to run into the text. Node text opts out
         # (transparent, to match CircuiTikZ).
-        if self._centered and self._opaque_bg:
+        if self._centered and self._opaque_bg and style.SHOW_EDIT_MARKS:
             painter.fillRect(
                 self._scaled_rect().adjusted(
                     -_LABEL_BG_PAD, -_LABEL_BG_PAD, _LABEL_BG_PAD, _LABEL_BG_PAD
@@ -1645,8 +1658,11 @@ class ComponentItem(QGraphicsItem):
             item.show()
 
     def _node_text_anchor_rel(self) -> QPointF:
-        """The node's measured CircuiTikZ text anchor in screen-relative pixels."""
+        """The node's measured CircuiTikZ text anchor in screen-relative pixels
+        (for inline text, the point its size-dependent shift starts from)."""
         tx, ty = self._defn.text_anchor
+        if self._node_text_fraction() is None and self._defn.inline_text is not None:
+            tx, ty = self._defn.inline_text[:2]
         comp = self._component
         if comp.native and comp.native.text_anchor is not None:
             tx, ty = comp.native.text_anchor
@@ -1680,11 +1696,13 @@ class ComponentItem(QGraphicsItem):
         self._node_text_item.setTransform(counter)
         fraction = self._node_text_fraction()
         if fraction is None:
-            # Inline text, west-anchored at the text anchor like CircuiTikZ:
-            # direction east, base_dist 0, not centred (left edge at the anchor).
+            # Inline text, shifted by its own size as CircuiTikZ does. Without a
+            # measured shift, its left edge sits at the text anchor.
+            inline = self._defn.inline_text
             self._node_text_item.configure(
                 text, QPointF(1.0, 0.0), self._node_text_anchor_rel(),
                 0.0, 0.0, geom["inv"], False,
+                text_shift=inline[2:] if inline is not None else None,
             )
         else:
             self._node_text_item.configure(
@@ -1709,11 +1727,11 @@ class ComponentItem(QGraphicsItem):
 
         Every family (`l`/`v`/`i`/`a`) is placed on its *traversal-relative*
         side: the ``^`` (and default-`l`) form sits left of the lead direction,
-        the ``_`` (and default-`v`) form sits right.  Because the preview's
+        the ``_`` (and default-`v`/`a`) form sits right.  Because the preview's
         Y-flip makes the rendered PDF a faithful visual match of the canvas, the
         on-screen left/right side equals the side CircuiTikZ draws the
         annotation on — for both horizontal and rotated elements alike.
-        :func:`slot_side` encodes the per-family default (`l` above, `v` below)
+        :func:`slot_side` encodes the per-family default (`l` above, `v`/`a` below)
         and the ``^``/``_`` overrides.
 
         Exception: a **voltage source** places its *default* (unsuffixed) ``v``
@@ -1835,14 +1853,19 @@ class ComponentItem(QGraphicsItem):
         inv, _ = t.inverted()
         er = self._node_text_editor.boundingRect()
         target = self._node_text_anchor_rel()
-        fx, fy = self._node_text_fraction() or LABEL_DIRECTIONS["west"]
+        fraction = self._node_text_fraction()
+        if fraction is None and self._defn.inline_text is not None:
+            # The rendered label's shift, for text of the editor's size (no depth).
+            _, _, kw, kh, _ = self._defn.inline_text
+            fraction = (-kw, 1.0 + kh)
+        fx, fy = fraction or LABEL_DIRECTIONS["west"]
         return inv.map(target - QPointF(er.width() * fx, er.height() * fy))
 
     def _node_text_fraction(self) -> tuple[float, float] | None:
         """Where the node-text label is pinned to its anchor, as a fraction of the
         label's box: the separate label's compass anchor (the export's ``anchor=``),
         the centre for a chip's inline label, or ``None`` for other inline text,
-        which CircuiTikZ west-anchors at the text anchor."""
+        which is placed by ``ComponentDef.inline_text``."""
         comp = self._component
         if _library.separate_node_label(comp):
             anchor = _library.node_label_anchor(comp)
@@ -1853,10 +1876,6 @@ class ComponentItem(QGraphicsItem):
             return LABEL_DIRECTIONS[anchor]
         if _library.has_chip_pin_numbers(comp.kind):
             return LABEL_DIRECTIONS["center"]
-        # CircuiTikZ measures the text before setting the amplifier's text anchor.
-        if (controls.class_name(comp.kind) == "amplifiers"
-                and option_values(comp.options).get("component text") != "left"):
-            return (0.6, 0.5)
         return None
 
     # ------------------------------------------------------------------
@@ -2223,7 +2242,8 @@ class ComponentItem(QGraphicsItem):
             painter.setPen(Qt.NoPen)
 
         # --- pin indicator dots ------------------------------------------
-        if not self._ghost and not _is_terminal_marker(self._component.kind):
+        if (style.SHOW_EDIT_MARKS and not self._ghost
+                and not _is_terminal_marker(self._component.kind)):
             painter.setPen(self._pin_pen())
             painter.setBrush(self._pin_brush())
             # Use the snapped grid pins for a scaled gate, else the base offsets.
@@ -2356,12 +2376,12 @@ class _ResizableTwoTerminalItem(ComponentItem):
         color = self._body_color()
         ep = self._endpoint_px()
         self._draw_body(painter, color, ep)
-        if not self._ghost:
+        if style.SHOW_EDIT_MARKS and not self._ghost:
             painter.setPen(self._pin_pen())
             painter.setBrush(self._pin_brush())
             for pt in (QPointF(0.0, 0.0), ep):
                 painter.drawEllipse(pt, PIN_R, PIN_R)
-        if self.isSelected() and not self._ghost:
+        if style.SHOW_EDIT_MARKS and self.isSelected() and not self._ghost:
             painter.setPen(_pen(style.COLOR_SELECTED, 1.0))
             painter.setBrush(QBrush(QColor(style.COLOR_SELECTED)))
             handles = [ep]
@@ -2421,6 +2441,8 @@ class OpenItem(_ResizableTwoTerminalItem):
     """
 
     def _draw_body(self, painter: QPainter, color: str, ep: QPointF) -> None:
+        if not style.SHOW_EDIT_MARKS:      # CircuiTikZ draws nothing for ``open``
+            return
         painter.save()
         painter.setOpacity(OPEN_ANNOTATION_OPACITY)
         painter.setPen(_pen(color, LINE_W))
@@ -3085,7 +3107,8 @@ class WireItem(QGraphicsItem):
     def paint(self, painter: QPainter, option, widget=None) -> None:  # noqa: ANN001
         pts_gu = self._draw_points()
         if len(pts_gu) == 1:
-            self._paint_degenerate(painter, pts_gu[0])
+            if style.SHOW_EDIT_MARKS:
+                self._paint_degenerate(painter, pts_gu[0])
             return
         if len(pts_gu) < 2:
             return
@@ -3132,7 +3155,7 @@ class WireItem(QGraphicsItem):
         # Draw draggable vertex handles when the wire is selected or hovered,
         # so the user can see which nodes can be moved. Locked endpoints (on a
         # pin) are not drawn as grab handles.
-        if self.isSelected() or self._hovered:
+        if style.SHOW_EDIT_MARKS and (self.isSelected() or self._hovered):
             painter.setPen(_pen(style.COLOR_SELECTED, 1.0))
             painter.setBrush(QBrush(QColor(style.COLOR_LABEL_BG)))
             for i, pt in enumerate(pts):
@@ -3502,7 +3525,7 @@ class ArcItem(_DrawingAnnotationBase):
         if self._component.arrow_style not in ("To", "Bar"):
             painter.setBrush(QBrush(QColor(color)))
         painter.drawPath(tip)
-        if self.isSelected() and not self._ghost:
+        if style.SHOW_EDIT_MARKS and self.isSelected() and not self._ghost:
             painter.setPen(_pen(style.COLOR_SELECTED, 1.0))
             painter.setBrush(Qt.NoBrush)
             painter.drawEllipse(curve.pointAtPercent(0), 2.5, 2.5)
@@ -3619,7 +3642,7 @@ class TextNodeItem(_DrawingAnnotationBase):
             painter.setPen(QPen(self._custom_label_color(color)))
             painter.setBrush(Qt.NoBrush)
             painter.drawText(rect, Qt.AlignCenter, text)
-        else:
+        elif style.SHOW_EDIT_MARKS:
             # Empty text: draw a dashed placeholder box with "Text" hint.
             painter.setPen(_pen(color, LINE_W, Qt.DashLine))
             painter.setBrush(Qt.NoBrush)
@@ -3627,7 +3650,7 @@ class TextNodeItem(_DrawingAnnotationBase):
             if not self._ghost:
                 painter.drawText(rect, Qt.AlignCenter, "Text")
 
-        if self.isSelected() and not self._ghost:
+        if style.SHOW_EDIT_MARKS and self.isSelected() and not self._ghost:
             painter.setPen(_pen(style.COLOR_SELECTED, 1.0, Qt.DashLine))
             painter.setBrush(Qt.NoBrush)
             painter.drawRect(rect)
@@ -4102,7 +4125,11 @@ class RectItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
         _, fy = LABEL_DIRECTIONS[comp.rect_text_anchor]
         vertical = {0: Qt.AlignTop, 0.5: Qt.AlignVCenter, 1: Qt.AlignBottom}
         painter.save()
-        painter.setClipRect(area, Qt.IntersectClip)
+        flags = horizontal[comp.rect_text_align] | vertical[fy] | Qt.TextWordWrap
+        if style.SHOW_EDIT_MARKS:
+            painter.setClipRect(area, Qt.IntersectClip)
+        else:                      # LaTeX lets long text run past the box
+            flags |= Qt.TextDontClip
         painter.setFont(_fonted_qfont(comp))
         ink = _resolve_tikz_color(comp.rect_text_color) if comp.rect_text_color else QColor(color)
         painter.setPen(ink)
@@ -4118,8 +4145,7 @@ class RectItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
             painter.translate(-bounds.topLeft())
             painter.fillPath(path, ink)
         else:
-            painter.drawText(area, horizontal[comp.rect_text_align] | vertical[fy] | Qt.TextWordWrap,
-                             comp.rect_text)
+            painter.drawText(area, flags, comp.rect_text)
         painter.restore()
 
     def _connection_dots_local(self) -> list[QPointF]:
@@ -4151,6 +4177,8 @@ class RectItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
         return out
 
     def _draw_connection_dots(self, painter: QPainter) -> None:
+        if not style.SHOW_EDIT_MARKS:
+            return
         # No dots on a ghost, or on a box whose wire connections are off (the
         # default: an enclosure, not a block-diagram node).
         if self._ghost or not getattr(self.component, "wire_connections", False):
@@ -4168,7 +4196,7 @@ class RectItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
         # Muted connection-point dots around the perimeter (where wires attach).
         self._draw_connection_dots(painter)
         # Resize handle at the far corner when selected.
-        if self.isSelected() and not self._ghost:
+        if style.SHOW_EDIT_MARKS and self.isSelected() and not self._ghost:
             painter.setPen(_pen(style.COLOR_SELECTED, 1.0))
             painter.setBrush(QBrush(QColor(style.COLOR_SELECTED)))
             painter.drawRect(
@@ -4344,12 +4372,12 @@ class BipoleItem(_DrawingAnnotationBase, _ResizableTwoTerminalItem):
         color = self._body_color()
         ep = self._endpoint_px()
         self._draw_body(painter, color, ep)
-        if not self._ghost:
+        if style.SHOW_EDIT_MARKS and not self._ghost:
             painter.setPen(self._pin_pen())
             painter.setBrush(self._pin_brush())
             for pt in (QPointF(0.0, 0.0), ep):
                 painter.drawEllipse(pt, PIN_R, PIN_R)
-        if self.isSelected() and not self._ghost:
+        if style.SHOW_EDIT_MARKS and self.isSelected() and not self._ghost:
             painter.setPen(_pen(style.COLOR_SELECTED, 1.0))
             painter.setBrush(QBrush(QColor(style.COLOR_SELECTED)))
             handles = [ep]
@@ -4539,7 +4567,8 @@ class _ResizableNodeItem(ComponentItem):
             else:
                 painter.drawPath(path)
         # Pin markers at the scaled offsets, constant radius.
-        if not self._ghost and not _is_terminal_marker(self._component.kind):
+        if (style.SHOW_EDIT_MARKS and not self._ghost
+                and not _is_terminal_marker(self._component.kind)):
             painter.setPen(self._pin_pen())
             painter.setBrush(self._pin_brush())
             for pdef in self._resolved_pins():
@@ -4547,7 +4576,7 @@ class _ResizableNodeItem(ComponentItem):
                 painter.drawEllipse(QPointF(dx * GRID_PX * wf, dy * GRID_PX * hf),
                                     PIN_R, PIN_R)
         # Resize handles at all four corners (when selected).
-        if self.isSelected() and not self._ghost:
+        if style.SHOW_EDIT_MARKS and self.isSelected() and not self._ghost:
             painter.setPen(_pen(style.COLOR_SELECTED, 1.0))
             painter.setBrush(QBrush(QColor(style.COLOR_SELECTED)))
             for hp in self._handle_positions():
@@ -4643,7 +4672,7 @@ class _ResizableGateItem(ComponentItem):
 
     def paint(self, painter: QPainter, option, widget=None) -> None:  # noqa: ANN001
         super().paint(painter, option, widget)
-        if self.isSelected() and not self._ghost:
+        if style.SHOW_EDIT_MARKS and self.isSelected() and not self._ghost:
             painter.setPen(_pen(style.COLOR_SELECTED, 1.0))
             painter.setBrush(QBrush(QColor(style.COLOR_SELECTED)))
             for hp in self._handle_positions():
@@ -4668,7 +4697,7 @@ class _ResizablePathItem(_ResizableTwoTerminalItem):
 
     def paint(self, painter: QPainter, option, widget=None) -> None:  # noqa: ANN001
         ComponentItem.paint(self, painter, option, widget)   # span-aware symbol + pins
-        if self.isSelected() and not self._ghost:
+        if style.SHOW_EDIT_MARKS and self.isSelected() and not self._ghost:
             painter.setPen(_pen(style.COLOR_SELECTED, 1.0))
             painter.setBrush(QBrush(QColor(style.COLOR_SELECTED)))
             for h in (QPointF(0.0, 0.0), self._endpoint_px()):

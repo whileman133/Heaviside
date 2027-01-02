@@ -25,14 +25,39 @@ _COMMANDS = {
 }
 
 
+def _validate_block(keyword: str, definition: str) -> None:
+    """Check the path template produced by make_block before expanding its parameters."""
+    lines = definition.strip().splitlines()
+    if (keyword != "subcircuit" or len(lines) < 3
+            or lines[0] != "coordinate (#1-origin)" or lines[-1] != "(#1-origin)"):
+        raise ValueError("Expected a subcircuit path with a local origin.")
+    # The only macro argument in the path is the instance prefix on local names.
+    if re.search(r"#(?!1-[a-zA-Z])|;|\.\s*(?:code|style|append|initial|store|execute)\b",
+                 definition):
+        raise ValueError("Unsupported command or macro argument in subcircuit path.")
+    # These are the formatting commands emitted for colored labels and chip
+    # text. User-supplied labels are separate parameters, not path syntax.
+    for command in re.findall(r"\\([a-zA-Z@]+|.)", definition):
+        if command not in {"textcolor", "rotatebox", "qty", "strut", "vcenter", "hbox"}:
+            raise ValueError("Unsupported drawing command in subcircuit path.")
+    for line in lines[1:-1]:
+        if not line.startswith("(#1-"):
+            raise ValueError("Expected local coordinates in the subcircuit path.")
+
+
 def validate_definition(mode: str, keyword: str, definition: str) -> None:
-    """Accept a single declaration in the supported PGF drawing subset."""
+    """Accept a supported PGF shape declaration or a local subcircuit path."""
+    if len(definition) > 32768 or any(c in definition for c in ("^^", "%", "\\" + "\n")):
+        raise ValueError("Invalid drawing definition.")
+    if balance_braces(definition) != definition or contains_dangerous_latex(definition):
+        raise ValueError("Invalid drawing definition.")
+    if mode == "block":
+        _validate_block(keyword, definition)
+        return
     if not _NAME.fullmatch(keyword) or keyword in library.load_library():
         raise ValueError("Use a new shape name starting with a letter.")
-    if len(definition) > 32768 or any(c in definition for c in ("^^", "#", "%", "\\" + "\n")):
-        raise ValueError("Use a single shape declaration without comments or macro arguments.")
-    if balance_braces(definition) != definition or contains_dangerous_latex(definition):
-        raise ValueError("Invalid shape declaration.")
+    if "#" in definition:
+        raise ValueError("Use a single shape declaration without macro arguments.")
     if mode == "node":
         prefix = r"\pgfdeclareshape{" + keyword + "}"
         if not definition.startswith(prefix) or definition.count(r"\pgfdeclareshape") != 1:
@@ -61,6 +86,7 @@ def declaration(mode: str, keyword: str, definition: str) -> str:
 def _capture(name, mode, keyword, definition, body, anchors, settings, options=""):
     bbox = r"\useasboundingbox (-3,-3) rectangle (3,3);"
     if mode == "block":
+        validate_definition(mode, keyword, definition)
         body += "\n" + "\n".join(rf"\makeatletter\pgfpointanchor{{X-{a}}}{{center}}"
                                   rf"\typeout{{HVANCHOR {a} = \the\pgf@x , \the\pgf@y}}\makeatother"
                                   for a in anchors)

@@ -652,8 +652,13 @@ voltage name is stored in `node_text`. The loader migrates legacy `l=` rail
 labels into that field (§9).
 
 **Node text.** An upright, unmirrored node keeps its text inline in the
-symbol's `{…}`, which CircuiTikZ west-anchors at the shape's `text` anchor, so
-existing drawings are unchanged. A rotated or mirrored node would turn or mirror
+symbol's `{…}`, so existing drawings are unchanged. CircuiTikZ typesets it at the
+shape's `text` anchor, which for many shapes depends on the size of the text: an op
+amp's text moves left by 0.6 of its width, a logic gate's by half, and a `vcc`
+label also moves up by half its height. The measured `inline_text` of each kind
+(`ComponentDef.inline_text`) holds the base point and these factors, and the canvas
+label and its editor apply them (`ComponentItem._layout_node_text`). The CircuiTikZ 1.8.5 measurements include `oscillator` and `gridnode`.
+A rotated or mirrored node would turn or mirror
 inline text with it, so it emits an empty text argument and a separate upright
 label at `(node_id.text)` instead (`library.separate_node_label`). That label's
 `anchor=` faces away from the symbol (`library.node_label_anchor`): the compass
@@ -663,7 +668,7 @@ anchor, e.g. `east` for a mirrored transistor, `north` for one rotated 90°,
 amp). The terminal kinds with label placement controls always use a separate
 label at their chosen anchor. DIP and QFP chips keep their label inline with
 counter-rotation unless mirrored, when they use a separate centred label. The
-measured per-kind `text_anchor` positions the upright canvas label and its
+measured per-kind `text_anchor` positions this separate canvas label and its
 editor with the same anchor. See §7.4 for the emitted syntax.
 
 | Kind | Display Name | Canvas Symbol | Label Slots |
@@ -1031,7 +1036,7 @@ siunitx. See §7.2 for why the free-form custom preamble is *not* forwarded.
 **Per-side placement (orientation-aware).** The options string is parsed into the
 side-placed slot families (`l`/`v`/`i`/`a`; the in-body `t=` and styling flags are
 excluded). Each slot is placed **traversal-relative** to the component's on-screen
-lead axis: a per-family default side (`l` above, `v` below) with `^`/`_` overriding
+lead axis: a per-family default side (`l`/`i` above, `v`/`a` below) with `^`/`_` overriding
 it, centred on the component and cleared past the body. Because the preview's Y-flip
 makes the rendered PDF match the canvas, the on-screen side equals the side
 CircuiTikZ draws — for rotated/mirrored bodies too. Resizable components
@@ -1623,7 +1628,7 @@ crossing size. A wire can carry its own color and on/off dash lengths.
   for start angle `a` and radius `r`. The canvas and the separate exported
   `\node` follow moves, rotation, reflection and radius changes. An empty label
   emits no node. Double-click the arc to edit the label on the canvas.
-- **Fill opacity** appears with Fill and accepts values from 0 to 1. Rectangles,
+- **Fill opacity** appears with Fill and accepts values from 0 to 1. New fills default to 1. Rectangles,
   circles and drawing bipoles use TikZ's `fill opacity`. CircuiTikZ symbols
   mix the chosen colour with white, so blue at 0.3 exports as `fill=blue!30`.
   Existing tints and custom RGB colours are mixed proportionally. The canvas
@@ -1853,6 +1858,14 @@ untouched. The shared `split_top_level()` splitter (commas not inside
 `$...$`/`{...}` or escaped) is the single source of truth for this, used by both
 the code generator and the canvas label parser (§5.8).
 
+**Stacked side labels.** CircuiTikZ places the `l`/`a` label of a vertical path
+component by its text baseline, which for a `\shortstack` is the bottom line, so
+the stack would sit too high. When the component is within 5° of vertical and the
+label contains a `\\` line break, `center_stacked_labels()`
+(`app/components/style.py`) emits it as `l={$\vcenter{\hbox{…}}$}`, which centres it
+as on the canvas. One-line labels, horizontal components, and `v`/`i` labels are
+emitted unchanged.
+
 **Brace balancing (TeX-injection containment).** Every user text the generator
 emits inside a `{…}` brace group — the options string, node/text content, wire
 endpoint/mid labels, the bipole `t=` label, centred box text — is first passed
@@ -1983,6 +1996,12 @@ and the export use the same settings and definitions.
   text. DIP and QFP chip labels counter-rotate inline, with mirrored chip
   labels using a separate centred node to stay readable. Pin numbering is
   independent.
+- PGF leaves a node's text out of the picture's bounding box, so inline text
+  reaching past its symbol would be cropped. When any component has inline text,
+  the picture starts with `circuitikz.TEXT_BOUNDS_DEF`, which makes PGF count node
+  text toward the bounding box without moving it. The definition is local to the
+  picture, so it also works in snippets, and it contains no `#`, so the source can
+  be pasted into a beamer frame.
 - Path inversion emits `invert` in the component's `to[…]` options. Node
   vertical mirror emits a negative `yscale` while preserving scale magnitude.
 
@@ -2343,8 +2362,30 @@ in a LaTeX document (or any other consumer). All reuse the §8.1 compile pipelin
    (QtPdf — no extra dependency) at the **PNG resolution** preference (default 300
    dpi, §10.8) and saves it with `QImage.save`.
 
-Unlike the §8.5 `.tex` snippet, these formats require `pdflatex` to be available
-at export time (and `pdftocairo` for EPS/SVG), but the result is a self-contained
+**Without LaTeX.** When `pdflatex` is missing (`check_dependencies()`), the PDF,
+SVG and PNG exports, auto-export, and Copy as Image draw the figure from the canvas
+instead (`app/canvas/export.py`, `CanvasFigure`). With `pdflatex` present they always
+use the compile pipeline. EPS always needs LaTeX, since Qt cannot write it.
+
+- The figure is drawn by a private scene holding a copy of the document, so the
+  selection, hover, and edits in progress never appear. Labels are typeset
+  synchronously (`mathrender.render_inline`).
+- `style.figure_mode()` switches to the light palette and turns `SHOW_EDIT_MARKS` off
+  while drawing; rectangle text then overflows its box, as in LaTeX, instead of being
+  clipped. Items must check that flag before painting anything that is not
+  part of the figure: pin and connection dots, the `open` guide line and its label
+  backdrop, the empty-text placeholder, and the degenerate-wire ✕. The scene paints
+  no paper or grid.
+- The figure is cropped to its painted pixels plus 4 pt, at 1 GU = 1 cm like the
+  compiled figure. PNG uses the PNG-resolution preference on white; PDF
+  (`QPdfWriter`) and SVG (`QSvgGenerator`) are vector.
+- The status bar says the figure was drawn without LaTeX. Labels that ziamath would
+  print as raw source (`\SI`, `\shortstack`, preamble macros; `CanvasFigure.untypeset`)
+  are named in a warning after the file is written or copied, or in the status bar
+  for auto-export.
+
+Unlike the §8.5 `.tex` snippet, the compiled formats require `pdflatex` at export
+time (and `pdftocairo` for EPS/SVG), but the result is a self-contained
 image that does not need the host document to load `circuitikz`. Compile or
 conversion failures are reported in a dialog (the `pdflatex` log is included for
 compile errors) and leave no file behind. For a `pdflatex`/`lualatex` workflow,
@@ -2352,7 +2393,7 @@ PDF is the natural choice; EPS is for `latex`+`dvips` PostScript workflows; SVG
 suits the web and vector editors (Inkscape, Illustrator); PNG is a portable
 raster for slides/docs.
 
-**Copy to clipboard.** **File ▸ Copy Figure as PNG** (`Ctrl+Shift+C`), and a Copy
+**Copy to clipboard.** **Edit ▸ Copy as Image** (`Ctrl+Shift+C`), and a Copy
 PNG icon button in the LaTeX preview header (§10.5), place the compiled figure on
 the clipboard as a raster image (`pdf_to_qimage` at the PNG-resolution preference →
 `clipboard().setImage`) for pasting into slides/docs/chat. **Only PNG is offered**:
@@ -2361,13 +2402,14 @@ regardless of the source flavor, so the earlier Copy PDF / Copy SVG (with macOS
 pasteboard-UTI vector flavors) were dropped as misleading — vector output stays
 available via **Export** (PDF/EPS/SVG). The copied figure always uses the **light**
 export template (`build_tex` without `dark`), so dark mode never affects what is
-pasted. Needs `pdflatex`; failures report as for export.
+pasted. Without `pdflatex` the image is drawn from the canvas, as above; failures
+report as for export.
 
 ### 8.7 Dependencies
 
-- `pdflatex` is needed for the **PDF preview pane** (§8.1) and the **PDF/EPS/SVG image exports** (§8.6). Its presence is checked by `check_dependencies`. When it is missing, **no dialog is shown** — instead the preview pane itself displays a light, centred "LaTeX not found" notice (an info icon, an explanation that `pdflatex` is not on the `PATH`, and an OS-specific install recommendation linking MacTeX / MiKTeX / TeX Live, plus a pointer to Preferences ▸ Tools). The notice is set at startup when the tool is absent and refreshed on every compile attempt (`_PreviewPanel.show_no_latex()`), so configuring a path or installing LaTeX clears it on the next compile. Genuine compile *errors* (LaTeX present, document fails) still use the red error strip.
+- `pdflatex` is needed for the **PDF preview pane** (§8.1) and **EPS export**, and is used for the other image exports when present; without it they are drawn from the canvas (§8.6). Its presence is checked by `check_dependencies`. When it is missing, **no dialog is shown** — instead the preview pane itself displays a light, centred "LaTeX not found" notice (an info icon, an explanation that `pdflatex` is not on the `PATH`, and an OS-specific install recommendation linking MacTeX / MiKTeX / TeX Live, plus a pointer to Preferences ▸ Tools). The notice is set at startup when the tool is absent and refreshed on every compile attempt (`_PreviewPanel.show_no_latex()`), so configuring a path or installing LaTeX clears it on the next compile. Genuine compile *errors* (LaTeX present, document fails) still use the red error strip.
 - **Tool discovery.** Which binary runs for each external tool (`pdflatex`, `latex`, `dvisvgm`, `pdftocairo`, `inkscape`) is resolved by `app/preview/tools.py`: an explicit **user-configured path** (Preferences → Tools, §10.8) wins when it points at a runnable file, otherwise the tool is looked up on the `PATH` (augmented on macOS with common install dirs a Finder/Dock launch would not inherit), and finally any well-known install locations for that tool (`_EXTRA_TOOL_CANDIDATES` — Inkscape's macOS `.app` and Windows `Program Files` binaries). The UI pushes the configured paths into `tools.set_tool_paths()` at startup and when preferences change; `tools` has no Qt dependency, so the codegen/preview modules never touch `QSettings`.
-- **On-canvas equation labels need no LaTeX.** They render via the bundled, pure-Python **ziamath** engine when `latex`/`dvisvgm` are absent (§8.4); when those are present the higher-fidelity LaTeX engine is used instead. So drawing, typeset canvas labels, CircuiTikZ source generation, and the `.tex` export all work with no LaTeX install — only the PDF preview and image exports require it.
+- **On-canvas equation labels need no LaTeX.** They render via the bundled, pure-Python **ziamath** engine when `latex`/`dvisvgm` are absent (§8.4); when those are present the higher-fidelity LaTeX engine is used instead. So drawing, typeset canvas labels, CircuiTikZ source generation, and the `.tex` export and the PDF/SVG/PNG exports (§8.6) all work with no LaTeX install — only the PDF preview and EPS export require it.
 - The PDF preview is rendered by the `QtPdf` module that ships with PySide6 — no external process and no Poppler. There is no `pdf2image`/Poppler dependency for the preview.
 - A PDF→vector converter — `pdftocairo` (Poppler, preferred) **or** `inkscape` (automatic fallback) — is required **only** for EPS and SVG export (§8.6). It is checked on demand in `pdf_to_eps`/`pdf_to_svg` (not at startup), so users who never export EPS or SVG are not warned about a missing converter.
 - The `circuitikz` LaTeX package must be installed in the TeX distribution (for the preview and image exports).
@@ -2487,8 +2529,10 @@ On file load, the application:
    has at least two points, so a degenerate wire in a corrupt file fails the
    load instead of crashing the canvas/codegen later.
 6. On validation failure, shows an error dialog with a description of the first failing check and does not load the file.
-7. After a successful load, the main window scans the document's label/text
-   fields with `contains_dangerous_latex()` (§7.2) and shows a **warning**
+7. The loader validates each saved subcircuit path and imported shape definition
+   before registering it. After a successful load, the main window scans labels,
+   options, and each custom or configured symbol's definition, settings and
+   extra options with `contains_dangerous_latex()` (§7.2) and shows a **warning**
    when any contains potentially dangerous LaTeX commands (`\write18`,
    `\input`, …) — the file still opens (labels are typeset with
    `-no-shell-escape` regardless, §8.1), but the user is told before
@@ -2523,15 +2567,19 @@ Format versions:
   The document resistor style remains valid in earlier versions and in 0.14.
 - **0.15** — stores independent label color and gap, plus rectangle interior
   text, color, anchor, alignment, and fill opacity.
-- **0.16** — extends `fill_opacity` to styled components. New fills default
+- **0.16** — extends `fill_opacity` to styled components. Fills in this format default
   to 0.5. Earlier files with a fill and no saved opacity retain 1.0. Arc labels
   use the existing `node_text` and `label_color` fields. Earlier files retain their original fills.
 - **0.17** — wires can store `line_color`. A configured symbol stores `native`,
   a measured component specification scoped to its instance.
 - **0.18** — `config.crossing_modes` holds per-intersection overrides. Custom
-  specifications may include `mode`, `definition` and `text_anchor`. The bundled
-  examples use 0.18. Earlier versions default to automatic crossings and the
-  original single-symbol definitions.
+  specifications may include `mode`, `definition` and `text_anchor`.
+- **0.19** — crossing keys use the sorted wire IDs and the intersection index
+  along the first wire. The loader converts position keys in 0.18 files. Moving
+  either wire preserves its crossing style while the pair still intersects.
+  An edit that removes the crossing clears its override. Undo restores both.
+  Filled components store opacity explicitly. Missing opacity means 0.5 for
+  formats 0.16–0.18 and 1.0 otherwise. Bundled examples use 0.19.
 
 ### 9.5 Bundled Examples
 
@@ -3013,8 +3061,8 @@ Current settings:
 | Auto-export PDF on save | `export/auto_pdf_on_save` | **on** | After a successful save of `<name>.hv`, also write `<name>.pdf` beside the schematic. On by default: PDF is the figure format LyX/Overleaf/pdflatex include natively, and it needs nothing beyond the pdflatex compile the preview already requires. |
 | Auto-export EPS on save | `export/auto_eps_on_save` | off | After a successful save, also write `<name>.eps` beside the schematic. |
 | Auto-export SVG on save | `export/auto_svg_on_save` | **off** | After a successful save, also write `<name>.svg` beside the schematic. Off by default: SVG serves non-LaTeX destinations and is the only format needing a PDF→vector converter (pdftocairo or Inkscape, §8.6) — defaulting it on made converter-less saves fail the export with a status-bar notice on every save. A missing tool still fails this export non-fatally (status bar), never the save. |
-| Auto-export PNG on save | `export/auto_png_on_save` | **on** | After a successful save, also write `<name>.png` (rendered at the PNG-resolution preference) beside the schematic. Needs pdflatex. |
-| PNG resolution | `export/png_dpi` | **300** | Dots-per-inch for **Copy PNG** and **PNG export / auto-export** (300 dpi is publication grade). A spin box (72–1200) in the Auto-export group. The accessor **clamps the stored value to 72–1200 on read**, so a corrupt or hand-edited settings file cannot drive a pathological render size. |
+| Auto-export PNG on save | `export/auto_png_on_save` | **on** | After a successful save, also write `<name>.png` (rendered at the PNG-resolution preference) beside the schematic. |
+| PNG resolution | `export/png_dpi` | **300** | Dots-per-inch for **Copy as Image** and **PNG export / auto-export** (300 dpi is publication grade). A spin box (72–1200) in the Auto-export group. The accessor **clamps the stored value to 72–1200 on read**, so a corrupt or hand-edited settings file cannot drive a pathological render size. |
 | Automatically label and number resistors, capacitors, inductors, transistors and diodes | `appearance/auto_number_passives` | on | Assign references on placement and paste (§6.2). |
 | Force built-in (ziamath) renderer | `render/force_ziamath` | off | Typeset on-canvas equation labels with the bundled pure-Python ziamath engine even when system LaTeX is present (§8.4). A debug aid; ziamath is used automatically anyway when LaTeX is absent. Toggling re-typesets existing labels (`retypeset_labels`). |
 | Tool paths | `tools/pdflatex`, `tools/latex`, `tools/dvisvgm`, `tools/pdftocairo`, `tools/inkscape` | empty (auto-detect) | Explicit path to each external tool (§8.7). Blank = discover on `PATH`. A **Tools** group in the dialog provides a field + **Browse…** per tool with live status (found-on-PATH / will-use-this-path / not-found). Applied via `tools.set_tool_paths()` on accept, then the dependency check, label re-typeset, and recompile re-run. |
@@ -3886,6 +3934,12 @@ and in a menu and that triggering it opens `_ISSUES_URL` via
 **Issue #49 editing improvements.** *Vertical mirror:* `test_scene.test_mirror_vertical_reflects_pins_top_to_bottom` (every pin reflects across the horizontal line through the position from each starting rotation × mirror; one undo step restores all three fields), `…keeps_user_rotation_and_horizontal_mirror` (rotation / horizontal mirror set while vertically mirrored act on user values; turning it off returns to them), `test_properties.test_transform_section_vertical_mirror_checkbox` (multi-select is one undo step; the other controls show user values; hidden where mirror doesn't apply), and `test_io.test_mirror_v_roundtrips_and_is_omitted_when_off`. *Readable mirrored text:* `test_codegen.test_mirrored_text_gets_the_measured_unflip` (the measured `x`/`y` choice per category and rotation, and the definition emitted with it), `…unflip_only_when_mirrored_and_only_for_listed_text` (no option or definition for unmirrored parts, a text-less `flipflop`, symmetric signs, the en amp, European gates), `…text_unflip_table_names_real_kinds`, `…vertical_mirror_uses_the_flipy_unflip`, and the slow `…mirrored_text_unflip_compiles` (every listed kind, both wraps, node and path options, through pdflatex; skipped without it); `test_items_stroke.test_upright_glyph_cancels_item_rotation_and_mirror`, `…body_text_unmirrors_and_stays_most_upright`, `…glyphs_group_into_printed_labels` (label count per listed kind), `…text_kinds_have_tagged_glyphs`, and `…every_text_kind_paints_mirrored` (paints each listed kind mirrored by direct call, since PySide only prints an exception raised inside a paint it calls itself). *Mirrored-node export:* `test_codegen.test_node_transform_puts_anchors_on_canvas_pins` (the emitted `xscale`/`rotate` options, composed last-listed-first as PGF does, carry every pin's local anchor onto its canvas pin; op amp / npn / nmos / flip-flop D / latch / muxdemux × 8 rotations × mirror — fails 36 cases with the old `rotate, xscale` order) and `…test_mirrored_bipole_box_is_centred_between_its_pins` (§7 Mirror). *Opt-in box wiring:* `test_scene.test_new_box_has_no_wire_connections_until_enabled` (a new rect/circle has no connection points, auto-start or attachment; enabling it is undoable and restores them), `test_properties.test_wire_connections_section_toggles_box_wiring`, and `test_io.test_line_color_and_wire_connections_roundtrip` / `…test_legacy_box_without_key_loads_connectable` (pre-0.12 boxes load connectable); the existing block-diagram tests opt in explicitly. *Colours:* `test_codegen.test_line_color_emits_draw_key_before_fill` (rect/circle/bipole `draw=<c>` with a custom `{rgb,255:…}` fill), `…test_tikz_rgb_color_round_trips_and_clamps`, `test_items_stroke.test_resolve_tikz_color_custom_rgb_and_xcolor_names`, and `test_properties.test_fill_border_line_color_and_custom_pick` (preset line colour; Custom… with a stubbed `_pick_color` stores the rgb form; cancel keeps the old value). *Drag-to-place:* `test_scene.test_drag_to_place_sets_length_from_endpoints` (pins land on the press/release points, one undo step, Place mode stays), `…takes_rotation_from_drag_direction` (±x, ±y, 45°), `…click_and_short_drag_keep_default`, `…not_for_nodes`, and `…escape_mid_drag_keeps_default_visible`.
 
 **Symbol line style, line colour and fill (§7.8).** `test_shapes.py` verifies the capability tables against the registry and checks canvas fill pixels. `test_codegen.test_symbol_style_stays_in_component_options` checks option placement and unsupported styles. `test_styled_node_keeps_its_named_wire_anchor` covers anchor preservation. The slow `test_annotated_symbol_fill_stays_inside_body` compiles american and european annotation cases with `pdflatex` and compares raster colours. `test_properties.py` covers row visibility and capability-aware bulk edits with undo. `test_io.py` covers the appearance round trip and format 0.13 compatibility.
+
+**Format 0.19.** The IO tests cover default opacity migration, explicit
+opacity on save and invalid subcircuit paths. The crossing tests cover legacy
+keys, movement of both wires, multiple crossings and loss of intersection.
+Main-window tests check warnings for definitions, settings and options on
+both custom components and configured symbols.
 
 **Format 0.14 and component controls.** Regression tests cover loading a
 European-styled 0.13 drawing with a wired wiper, saving in the current format, and preserving

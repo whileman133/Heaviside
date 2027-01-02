@@ -975,6 +975,29 @@ def build(components: list[dict], pool: list[str], conditional: set[str], *,
     return geometry, data, origin
 
 
+def add_inline_text(components: dict[str, dict]) -> None:
+    """Record on every node component where its inline text goes (``inline_text``,
+    see :func:`render.measure_inline_text`), at its default parameters."""
+    nodes: dict[str, tuple[str, list[str]]] = {}
+    for kind, de in components.items():
+        if de["emission"] != "node":
+            continue
+        options = de["tikz"]
+        if param := de.get("param"):
+            options += ", " + param["option"].format(n=param["default"])
+        elif params := de.get("params"):
+            key = ",".join(str(p["default"]) for p in params)
+            options += ", " + de["n_data"][key]["option"]
+        nodes[kind] = (options, de.get("ctikzset", []))
+    measured = render.measure_inline_text(nodes)
+    for kind in nodes:
+        components[kind].pop("inline_text", None)
+        if kind in measured:
+            components[kind]["inline_text"] = list(measured[kind])
+        else:
+            print(f"  no fixed inline text position for {kind}", file=sys.stderr)
+
+
 def _circuitikz_version() -> str | None:
     try:
         _svg, logtext = render.render_svg(r"\draw (0,0) to[R] (2,0);", border_pt=2)
@@ -1029,7 +1052,17 @@ def main() -> int:
     ap.add_argument("--only", help="comma-separated keywords to generate (debug)")
     ap.add_argument("--manual", type=Path, default=None,
                     help="path to circuitikzmanual.tex (default: locate via kpsewhich)")
+    ap.add_argument("--inline-text", action="store_true",
+                    help="only re-measure inline text placement in the existing library")
     args = ap.parse_args()
+
+    if args.inline_text:
+        path = OUT_DIR / "definitions.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        add_inline_text(data["components"])
+        path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+                        encoding="utf-8")
+        return 0
 
     manual_path = args.manual or eda._find_manual()
     if not manual_path or not manual_path.is_file():
@@ -1102,6 +1135,7 @@ def main() -> int:
     if not args.only:
         add_standalone_symbols(geometry, components, origin)
         geometry = dict(sorted(geometry.items()))
+    add_inline_text(components)
     write_generated(geometry, components, origin, _circuitikz_version())
     print(f"Wrote {len(components)} components to {OUT_DIR}/.", file=sys.stderr)
     return 0

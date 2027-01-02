@@ -51,7 +51,7 @@ def test_symbol_style_gate() -> None:
     plain = _comp("resistor", line_style="dashed", line_color="red", fill_color="yellow")
     assert symbol_style(plain) == ("", "red", "")
     amp = _comp("op amp", line_style="dashed", line_color="red", fill_color="yellow")
-    assert symbol_style(amp) == ("dashed", "red", "yellow!50")
+    assert symbol_style(amp) == ("dashed", "red", "yellow")
     assert symbol_style(_comp("op amp")) == ("", "", "")
 
 
@@ -174,7 +174,7 @@ def test_fill_applies_from_appearance_in_default_document(_app, kind, filled_key
     section._fill.set_value("yellow")
     section._commit()
 
-    assert f"to[{filled_keyword}, color=red, fill=yellow!50]" in generate(scene.schematic)
+    assert f"to[{filled_keyword}, color=red, fill=yellow]" in generate(scene.schematic)
     assert _yellow_pixels(_render(scene, comp.id)) > 20
     scene.undo()
     assert f"to[{kind}]" in generate(scene.schematic)
@@ -206,7 +206,7 @@ def test_igct_line_color_and_fill_capabilities(_app, kind):
     scene.set_fill_color(comp.id, "yellow")
     has_fill = kind != "full igct"
     assert style_capabilities(comp) == (False, True, has_fill)
-    expected = f"to[{kind}, color=red" + (", fill=yellow!50]" if has_fill else "]")
+    expected = f"to[{kind}, color=red" + (", fill=yellow]" if has_fill else "]")
     assert expected in generate(scene.schematic)
 
 
@@ -414,15 +414,15 @@ def test_generic_and_fixed_resistor_styles_can_be_mixed(_app, generic, american,
     plain = generate(scene.schematic)
     assert f"to[{generic}]" in plain
     assert f"to[{american}]" in plain
-    assert f"to[{european}, fill=yellow!50]" in plain
+    assert f"to[{european}, fill=yellow]" in plain
     assert "resistor=european" not in plain
 
     scene.schematic.symbol_style = {"resistors": "european"}
     styled = generate(scene.schematic)
     assert r"\ctikzset{resistor=european}" in styled
-    assert f"to[{generic}, fill=yellow!50]" in styled
+    assert f"to[{generic}, fill=yellow]" in styled
     assert f"to[{american}]" in styled
-    assert f"to[{european}, fill=yellow!50]" in styled
+    assert f"to[{european}, fill=yellow]" in styled
     items = [scene._comp_items[part.id] for part in scene.schematic.components]
     assert [item._geometry_kind() for item in items] == [f"{generic}:european", american, european]
 
@@ -441,12 +441,12 @@ def test_fill_opacity_follows_capabilities_and_undo(_app):
         panel.show_component(part.id)
         assert section._opacity.isHidden() != visible
         if visible:
-            assert section._opacity.value() == 0.5
+            assert section._opacity.value() == 1.0
     scene.set_fill_color(part.id, "blue")
     section._opacity.setValue(0.3)
     assert "to[capacitor, fill=blue!30]" in generate(scene.schematic)
     scene.undo()
-    assert "to[capacitor, fill=blue!50]" in generate(scene.schematic)
+    assert "to[capacitor, fill=blue]" in generate(scene.schematic)
     scene.redo()
     assert "to[capacitor, fill=blue!30]" in generate(scene.schematic)
 

@@ -123,4 +123,4 @@ def test_stroke_tvs_diode_accepts_independent_line_and_fill_colors(app):
     appearance._line_color.set_value("red")
     appearance._fill.set_value("yellow")
     appearance._commit()
-    assert "to[stroke TVS diode, color=red, fill=yellow!50]" in generate(scene.schematic)
+    assert "to[stroke TVS diode, color=red, fill=yellow]" in generate(scene.schematic)
